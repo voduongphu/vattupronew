@@ -17,24 +17,84 @@ const PENDING_REDIRECT_LOGIN_KEY = 'vtp_pending_google_redirect_login_v1';
 const SUPABASE_STORAGE_KEY = 'vtp-supabase-auth-v1';
 const OAUTH_BROADCAST_CHANNEL = 'vtp-supabase-oauth-v1';
 
-export const supabaseConfig: NormalizedSupabaseConfig = normalizeSupabaseConfig(
-  (import.meta as any).env?.VITE_SUPABASE_URL,
-  (import.meta as any).env?.VITE_SUPABASE_ANON_KEY
-);
+interface WindowRuntimeConfig {
+  supabaseUrl?: string;
+  supabaseAnonKey?: string;
+}
 
-export const supabase: SupabaseClient | null = supabaseConfig.configured
-  ? createClient(supabaseConfig.url, supabaseConfig.anonKey, {
-      auth: {
-        persistSession: true,
-        autoRefreshToken: true,
-        // Tự xử lý OAuth callback 1 lần duy nhất để tránh race-condition đổi PKCE code 2 lần
-        // và hỗ trợ chuyển tiếp code từ popup về iframe (tránh lỗi Storage Partitioning trên Chrome).
-        detectSessionInUrl: false,
-        flowType: 'pkce',
-        storageKey: SUPABASE_STORAGE_KEY
+function readInitialSupabaseConfig(): NormalizedSupabaseConfig {
+  const runtimeCfg: WindowRuntimeConfig | undefined =
+    typeof window !== 'undefined' ? (window as any).__VTP_RUNTIME_CONFIG__ : undefined;
+  const metaEnv = ((import.meta as any).env || {}) as Record<string, string | undefined>;
+  const rawUrl = runtimeCfg?.supabaseUrl || metaEnv.VITE_SUPABASE_URL || '';
+  const rawAnonKey =
+    runtimeCfg?.supabaseAnonKey ||
+    metaEnv.VITE_SUPABASE_ANON_KEY ||
+    metaEnv.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    '';
+  return normalizeSupabaseConfig(rawUrl, rawAnonKey);
+}
+
+function buildSupabaseClient(cfg: NormalizedSupabaseConfig): SupabaseClient | null {
+  if (!cfg.configured) return null;
+  return createClient(cfg.url, cfg.anonKey, {
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+      // Tự xử lý OAuth callback 1 lần duy nhất để tránh race-condition đổi PKCE code 2 lần
+      // và hỗ trợ chuyển tiếp code từ popup về iframe (tránh lỗi Storage Partitioning trên Chrome).
+      detectSessionInUrl: false,
+      flowType: 'pkce',
+      storageKey: SUPABASE_STORAGE_KEY
+    }
+  });
+}
+
+export let supabaseConfig: NormalizedSupabaseConfig = readInitialSupabaseConfig();
+
+export let supabase: SupabaseClient | null = buildSupabaseClient(supabaseConfig);
+
+let runtimeConfigFetchPromise: Promise<boolean> | null = null;
+let authStateListenerBound = false;
+
+export async function ensureSupabaseRuntimeConfigLoaded(): Promise<boolean> {
+  if (supabase && supabaseConfig.configured) return true;
+  if (typeof window === 'undefined' || typeof fetch === 'undefined') return false;
+  if (runtimeConfigFetchPromise) return runtimeConfigFetchPromise;
+
+  runtimeConfigFetchPromise = (async () => {
+    try {
+      const resp = await fetch('/api/public-config', {
+        method: 'GET',
+        cache: 'no-store',
+        headers: { Accept: 'application/json' }
+      });
+      if (!resp.ok) return false;
+      const data = (await resp.json()) as WindowRuntimeConfig | null;
+      const nextCfg = normalizeSupabaseConfig(data?.supabaseUrl, data?.supabaseAnonKey);
+      if (!nextCfg.configured) return false;
+      supabaseConfig = nextCfg;
+      supabase = buildSupabaseClient(nextCfg);
+      if (supabase && !authStateListenerBound) {
+        authStateListenerBound = true;
+        supabase.auth.onAuthStateChange((_event, session) => {
+          const mapped = updateCachedSession(session);
+          authInitialized = true;
+          notifyAuthListeners(mapped);
+        });
       }
-    })
-  : null;
+      return Boolean(supabase);
+    } catch {
+      return false;
+    } finally {
+      if (!supabase) {
+        runtimeConfigFetchPromise = null;
+      }
+    }
+  })();
+
+  return runtimeConfigFetchPromise;
+}
 
 export function isSupabaseConfigured(): boolean {
   return Boolean(supabase && supabaseConfig.configured);
@@ -224,6 +284,9 @@ export function initSupabaseAuthTracking(): Promise<CloudAuthUser | null> {
 
   authInitPromise = (async () => {
     if (!supabase) {
+      await ensureSupabaseRuntimeConfigLoaded();
+    }
+    if (!supabase) {
       authInitialized = true;
       updateCachedSession(null);
       notifyAuthListeners(null);
@@ -236,11 +299,14 @@ export function initSupabaseAuthTracking(): Promise<CloudAuthUser | null> {
       return cachedCloudUser;
     }
 
-    supabase.auth.onAuthStateChange((_event, session) => {
-      const mapped = updateCachedSession(session);
-      authInitialized = true;
-      notifyAuthListeners(mapped);
-    });
+    if (!authStateListenerBound) {
+      authStateListenerBound = true;
+      supabase.auth.onAuthStateChange((_event, session) => {
+        const mapped = updateCachedSession(session);
+        authInitialized = true;
+        notifyAuthListeners(mapped);
+      });
+    }
 
     try {
       const exchanged = await exchangeCurrentUrlOAuthCallbackOnce();
@@ -410,6 +476,9 @@ export async function signInWithGoogleSupabase(options?: {
   mode?: 'login' | 'cloud_connect';
 }): Promise<{ user?: CloudAuthUser; redirected?: boolean }> {
   if (!supabase || !supabaseConfig.configured) {
+    await ensureSupabaseRuntimeConfigLoaded();
+  }
+  if (!supabase || !supabaseConfig.configured) {
     const err = new Error(supabaseConfig.reason || 'SUPABASE_NOT_CONFIGURED');
     (err as any).code = 'SUPABASE_NOT_CONFIGURED';
     throw err;
@@ -442,7 +511,8 @@ export async function signInWithGoogleSupabase(options?: {
       `width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`
     );
 
-    const { data, error } = await supabase.auth.signInWithOAuth({
+    const client = supabase;
+    const { data, error } = await client.auth.signInWithOAuth({
       provider: 'google',
       options: {
         redirectTo,
@@ -491,7 +561,7 @@ export async function signInWithGoogleSupabase(options?: {
 
       const finishWithSession = async () => {
         if (settled) return;
-        const { data: sessionData } = await supabase.auth.getSession();
+        const { data: sessionData } = await client.auth.getSession();
         const mapped = updateCachedSession(sessionData.session || null);
         if (mapped && mapped.email) {
           settled = true;
@@ -523,7 +593,7 @@ export async function signInWithGoogleSupabase(options?: {
               return;
             }
             if (msg.code) {
-              const { data: exData, error: exErr } = await supabase.auth.exchangeCodeForSession(
+              const { data: exData, error: exErr } = await client.auth.exchangeCodeForSession(
                 msg.code
               );
               if (exErr) {
@@ -541,7 +611,7 @@ export async function signInWithGoogleSupabase(options?: {
                 return;
               }
             } else if (msg.accessToken && msg.refreshToken) {
-              const { data: setData, error: setErr } = await supabase.auth.setSession({
+              const { data: setData, error: setErr } = await client.auth.setSession({
                 access_token: msg.accessToken,
                 refresh_token: msg.refreshToken
               });
@@ -604,7 +674,7 @@ export async function signInWithGoogleSupabase(options?: {
         // ignore BroadcastChannel setup error
       }
 
-      const authSub = supabase.auth.onAuthStateChange((_ev, session) => {
+      const authSub = client.auth.onAuthStateChange((_ev, session) => {
         const mapped = updateCachedSession(session);
         if (mapped && mapped.email && !settled) {
           settled = true;

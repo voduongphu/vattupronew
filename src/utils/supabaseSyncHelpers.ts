@@ -315,3 +315,82 @@ export function parseOAuthCallbackParams(
     error
   };
 }
+
+export interface PublicSupabaseRuntimeConfig {
+  supabaseUrl: string;
+  supabaseAnonKey: string;
+}
+
+function isSupabaseSecretOrServiceRoleKey(key: string): boolean {
+  const clean = String(key || '').trim();
+  if (!clean) return false;
+  if (clean.toLowerCase().startsWith('sb_secret_')) return true;
+  const parts = clean.split('.');
+  if (parts.length === 3) {
+    try {
+      const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+      const decoded =
+        typeof Buffer !== 'undefined'
+          ? Buffer.from(padded, 'base64').toString('utf8')
+          : typeof atob !== 'undefined'
+            ? atob(padded)
+            : '';
+      if (decoded && /"role"\s*:\s*"service_role"/i.test(decoded)) {
+        return true;
+      }
+    } catch {
+      // ignore non-JWT keys
+    }
+  }
+  return false;
+}
+
+export function extractPublicSupabaseRuntimeConfig(
+  env: Record<string, string | undefined> | null | undefined
+): PublicSupabaseRuntimeConfig {
+  const source = env || {};
+  const rawUrl =
+    source.VITE_SUPABASE_URL ||
+    source.NEXT_PUBLIC_SUPABASE_URL ||
+    source.SUPABASE_URL ||
+    '';
+  const rawAnonKey =
+    source.VITE_SUPABASE_ANON_KEY ||
+    source.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    source.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+    source.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+    source.SUPABASE_ANON_KEY ||
+    source.SUPABASE_PUBLISHABLE_KEY ||
+    '';
+
+  const normalized = normalizeSupabaseConfig(rawUrl, rawAnonKey);
+  if (!normalized.configured || isSupabaseSecretOrServiceRoleKey(normalized.anonKey)) {
+    return { supabaseUrl: '', supabaseAnonKey: '' };
+  }
+  return {
+    supabaseUrl: normalized.url,
+    supabaseAnonKey: normalized.anonKey
+  };
+}
+
+export function injectRuntimeConfigIntoHtml(
+  html: string,
+  config: PublicSupabaseRuntimeConfig
+): string {
+  const safeJson = JSON.stringify({
+    supabaseUrl: config.supabaseUrl || '',
+    supabaseAnonKey: config.supabaseAnonKey || ''
+  })
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+
+  const tag = `<script>window.__VTP_RUNTIME_CONFIG__=${safeJson};</script>`;
+  if (/<\/head>/i.test(html)) {
+    return html.replace(/<\/head>/i, `  ${tag}\n</head>`);
+  }
+  return `${tag}\n${html}`;
+}

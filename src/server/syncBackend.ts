@@ -13,6 +13,7 @@ import type {
   ActiveUserSession,
   OsdReceipt
 } from '../types/inventory.ts';
+import { extractPublicSupabaseRuntimeConfig } from '../utils/supabaseSyncHelpers.ts';
 import {
   createEmptyTombstones,
   normKey,
@@ -876,6 +877,12 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
   // Health checks for Cloud Run startup/liveness probes (never block on disk I/O)
   app.get(['/health', '/healthz', '/api/health'], (_req, res) => {
     res.status(200).json({ ok: true });
+  });
+
+  // Public runtime client config (Supabase URL & anon/publishable key only — never exposes secret/service_role keys)
+  app.get('/api/public-config', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.status(200).json(extractPublicSupabaseRuntimeConfig(process.env));
   });
 
   // Đảm bảo dữ liệu đã được nạp trước khi xử lý mọi API

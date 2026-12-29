@@ -7,6 +7,10 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { normUserKey } from './src/utils/additiveMerge.ts';
 import { createSyncBackend } from './src/server/syncBackend.ts';
+import {
+  extractPublicSupabaseRuntimeConfig,
+  injectRuntimeConfigIntoHtml
+} from './src/utils/supabaseSyncHelpers.ts';
 
 function resolveServerPort(): number {
   const portArgIdx = process.argv.indexOf('--port');
@@ -164,9 +168,34 @@ async function startServer() {
         middlewareMode: true,
         ws: { server: httpServer }
       },
-      appType: 'spa'
+      appType: 'custom'
     });
     app.use(vite.middlewares);
+    app.use(async (req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        next();
+        return;
+      }
+      if (req.path.startsWith('/api/')) {
+        next();
+        return;
+      }
+      try {
+        const devIndexPath = path.resolve(currentDir, 'index.html');
+        const rawHtml = fs.readFileSync(devIndexPath, 'utf8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        const withConfig = injectRuntimeConfigIntoHtml(
+          transformed,
+          extractPublicSupabaseRuntimeConfig(process.env)
+        );
+        res.status(200);
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.end(withConfig);
+      } catch (err) {
+        next(err);
+      }
+    });
   } else {
     const assetsPath = path.join(distPath, 'assets');
     if (fs.existsSync(assetsPath)) {
@@ -181,6 +210,7 @@ async function startServer() {
     }
     app.use(
       express.static(distPath, {
+        index: false,
         maxAge: '1h',
         etag: true,
         setHeaders: (res, filePath) => {
@@ -197,8 +227,15 @@ async function startServer() {
       }
       const indexHtml = path.join(distPath, 'index.html');
       if (fs.existsSync(indexHtml)) {
+        const rawHtml = fs.readFileSync(indexHtml, 'utf8');
+        const withConfig = injectRuntimeConfigIntoHtml(
+          rawHtml,
+          extractPublicSupabaseRuntimeConfig(process.env)
+        );
+        res.status(200);
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-        res.sendFile(indexHtml);
+        res.end(withConfig);
       } else {
         res.status(200).send('OK');
       }

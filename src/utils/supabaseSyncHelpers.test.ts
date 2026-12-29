@@ -11,7 +11,9 @@ import {
   isSupabasePermissionError,
   formatSupabaseDbError,
   hasOAuthCallbackParams,
-  parseOAuthCallbackParams
+  parseOAuthCallbackParams,
+  extractPublicSupabaseRuntimeConfig,
+  injectRuntimeConfigIntoHtml
 } from './supabaseSyncHelpers';
 
 test('normalizeSupabaseConfig validates real URLs and rejects empty or placeholder values', () => {
@@ -195,4 +197,47 @@ test('parseOAuthCallbackParams extracts PKCE code, hash tokens, and error descri
     refreshToken: null,
     error: null
   });
+});
+
+test('extractPublicSupabaseRuntimeConfig resolves fallback env names and rejects secret/service_role keys', () => {
+  assert.deepEqual(
+    extractPublicSupabaseRuntimeConfig({
+      SUPABASE_URL: 'rdtdllpyqtfyfrunvevj',
+      SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_public_123'
+    }),
+    {
+      supabaseUrl: 'https://rdtdllpyqtfyfrunvevj.supabase.co',
+      supabaseAnonKey: 'sb_publishable_public_123'
+    }
+  );
+
+  // Reject sb_secret_ keys
+  assert.deepEqual(
+    extractPublicSupabaseRuntimeConfig({
+      VITE_SUPABASE_URL: 'https://rdtdllpyqtfyfrunvevj.supabase.co',
+      VITE_SUPABASE_ANON_KEY: 'sb_secret_never_expose_me'
+    }),
+    { supabaseUrl: '', supabaseAnonKey: '' }
+  );
+
+  // Reject JWT with role: service_role
+  const serviceRolePayload = Buffer.from(JSON.stringify({ role: 'service_role' })).toString('base64url');
+  assert.deepEqual(
+    extractPublicSupabaseRuntimeConfig({
+      VITE_SUPABASE_URL: 'https://rdtdllpyqtfyfrunvevj.supabase.co',
+      VITE_SUPABASE_ANON_KEY: `eyJhbGciOiJIUzI1NiJ9.${serviceRolePayload}.sig`
+    }),
+    { supabaseUrl: '', supabaseAnonKey: '' }
+  );
+});
+
+test('injectRuntimeConfigIntoHtml injects escaped runtime config before </head>', () => {
+  const html = '<html><head><title>App</title></head><body></body></html>';
+  const out = injectRuntimeConfigIntoHtml(html, {
+    supabaseUrl: 'https://rdtdllpyqtfyfrunvevj.supabase.co',
+    supabaseAnonKey: 'sb_publishable_</script>test'
+  });
+  assert.match(out, /window\.__VTP_RUNTIME_CONFIG__=/);
+  assert.ok(!out.includes('</script>test'));
+  assert.ok(out.includes('\\u003c/script\\u003etest'));
 });

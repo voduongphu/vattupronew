@@ -3,6 +3,7 @@ import {
   supabase,
   supabaseConfig,
   isSupabaseConfigured,
+  ensureSupabaseRuntimeConfigLoaded,
   isInIframe,
   isLikelyMobileDevice,
   getCurrentSupabaseUser,
@@ -1656,7 +1657,13 @@ export const SupabaseSyncService = {
     redirectMode?: 'login' | 'cloud_connect';
     errorMessage?: string;
   }> {
-    if (isInIframe() || !isSupabaseConfigured()) {
+    if (isInIframe()) {
+      return { hasResult: false };
+    }
+    if (!isSupabaseConfigured()) {
+      await ensureSupabaseRuntimeConfigLoaded();
+    }
+    if (!isSupabaseConfigured()) {
       return { hasResult: false };
     }
     const pendingMeta = peekPendingGoogleRedirectLogin();
@@ -1710,6 +1717,9 @@ export const SupabaseSyncService = {
     uid?: string | null;
     message: string;
   }> {
+    if (!isSupabaseConfigured()) {
+      await ensureSupabaseRuntimeConfigLoaded();
+    }
     if (!isSupabaseConfigured()) {
       const msg =
         supabaseConfig.reason ||
