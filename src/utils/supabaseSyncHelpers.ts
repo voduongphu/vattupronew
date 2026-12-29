@@ -187,6 +187,12 @@ export function classifySupabaseAuthError(err: unknown, currentHost = 'tên mi�
   if (lower.includes('vite_supabase_url') || lower.includes('supabase_not_configured')) {
     return 'Chưa cấu hình kết nối Supabase (VITE_SUPABASE_URL và VITE_SUPABASE_ANON_KEY). Vui lòng thiết lập biến môi trường để sử dụng đăng nhập Google qua Supabase Auth.';
   }
+  if (code === 'oauth-popup-interrupted') {
+    return (
+      rawMessage ||
+      'Cửa sổ đăng nhập Google bị gián đoạn ngay sau khi mở. Vui lòng kiểm tra mục Authorized redirect URIs trên Google Cloud Console.'
+    );
+  }
   if (lower.includes('popup-closed-by-user') || lower.includes('popup_closed')) {
     return 'Bạn đã đóng cửa sổ chọn tài khoản Google trước khi hoàn tất đăng nhập.';
   }
@@ -196,7 +202,10 @@ export function classifySupabaseAuthError(err: unknown, currentHost = 'tên mi�
   if (lower.includes('provider is not enabled') || lower.includes('unsupported provider')) {
     return 'Nhà cung cấp Google OAuth chưa được bật trong Supabase Authentication -> Providers -> Google.';
   }
-  if (lower.includes('redirect_uri') || lower.includes('redirect url') || lower.includes('not allowed')) {
+  if (lower.includes('redirect_uri_mismatch')) {
+    return 'Google OAuth báo lỗi "redirect_uri_mismatch". Vui lòng thêm Callback URL của Supabase (https://<project-ref>.supabase.co/auth/v1/callback) vào Authorized redirect URIs trên Google Cloud Console.';
+  }
+  if (lower.includes('redirect url') || lower.includes('redirect_to') || lower.includes('not allowed')) {
     return `Tên miền "${currentHost}" chưa được thêm vào Redirect URLs trong Supabase Authentication -> URL Configuration.`;
   }
   if (lower.includes('rate limit') || lower.includes('429') || lower.includes('too many requests')) {

@@ -703,8 +703,9 @@ export async function signInWithGoogleSupabase(options?: {
               cleanup();
               const elapsedMs = Date.now() - popupOpenedAtMs;
               if (elapsedMs < 3500) {
+                const callbackUri = `${supabaseConfig.url}/auth/v1/callback`;
                 const oauthErr = new Error(
-                  'Cửa sổ Google bị gián đoạn ngay sau khi mở (thường do lỗi Google OAuth "Error 400: redirect_uri_mismatch" hoặc bạn vừa đóng cửa sổ). Hãy kiểm tra lại Authorized redirect URI trên Google Cloud Console.'
+                  `Cửa sổ đăng nhập Google bị gián đoạn (thường do Google báo "Error 400: redirect_uri_mismatch"). Vui lòng thêm đúng URI "${callbackUri}" vào mục Authorized redirect URIs của OAuth 2.0 Client ID trên Google Cloud Console, bấm Save rồi thử lại sau 1–2 phút.`
                 );
                 (oauthErr as any).code = 'oauth-popup-interrupted';
                 reject(oauthErr);

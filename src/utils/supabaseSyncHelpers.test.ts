@@ -133,8 +133,19 @@ test('classifySupabaseAuthError maps auth failure modes to clear Vietnamese guid
     /Google OAuth chưa được bật/
   );
   assert.match(
-    classifySupabaseAuthError({ message: 'redirect_uri mismatch' }, 'kho.example.com'),
+    classifySupabaseAuthError({ message: 'redirect url is not allowed' }, 'kho.example.com'),
     /kho\.example\.com.*Redirect URLs/
+  );
+  assert.match(
+    classifySupabaseAuthError({ message: 'Error 400: redirect_uri_mismatch' }, 'kho.example.com'),
+    /Google Cloud Console/
+  );
+  assert.match(
+    classifySupabaseAuthError({
+      code: 'oauth-popup-interrupted',
+      message: 'Google OAuth redirect_uri_mismatch — thêm callback URL'
+    }),
+    /thêm callback URL/
   );
   assert.match(
     classifySupabaseAuthError({ code: 'popup-closed-by-user' }),
