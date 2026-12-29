@@ -1373,6 +1373,54 @@ async function pushMgmerOverrideInternal(
   }
 }
 
+async function pushMgmerOverridesBatchInternal(
+  overrides: MgmerOverride[]
+): Promise<{ synced: boolean; count: number; error?: string }> {
+  if (!Array.isArray(overrides) || overrides.length === 0) {
+    return { synced: true, count: 0 };
+  }
+  if (!supabase || cloudConnectionPaused || isCloudCircuitOpen()) {
+    return { synced: false, count: 0, error: 'Supabase Cloud chưa sẵn sàng.' };
+  }
+  const user = getCurrentSupabaseUser();
+  if (!user) {
+    return { synced: false, count: 0, error: 'Chưa đăng nhập Google qua Supabase Auth.' };
+  }
+
+  const nowIso = new Date().toISOString();
+  const deduped = new Map<string, MgmerOverride>();
+  for (const ov of overrides) {
+    const pycKey = normalizePycGroupKey(ov.pycGroupKey);
+    if (!pycKey) continue;
+    deduped.set(pycKey, { ...ov, pycGroupKey: pycKey });
+  }
+
+  const rows = Array.from(deduped.entries()).map(([pycKey, payload]) => ({
+    workspace_id: WORKSPACE_ID,
+    pyc_key: pycKey,
+    payload,
+    updated_by_uid: user.uid,
+    updated_at: nowIso
+  }));
+
+  if (rows.length === 0) {
+    return { synced: false, count: 0, error: 'Thiếu mã nhóm PYC hợp lệ.' };
+  }
+
+  try {
+    const { error } = await supabase
+      .from('vtp_mgmer_overrides')
+      .upsert(rows, { onConflict: 'workspace_id,pyc_key' });
+    if (error) {
+      if (isQuotaExceededError(error)) notifyCloudQuotaExceeded(300_000, error);
+      return { synced: false, count: 0, error: formatSupabaseDbError(error) };
+    }
+    return { synced: true, count: rows.length };
+  } catch (err) {
+    return { synced: false, count: 0, error: formatSupabaseDbError(err) };
+  }
+}
+
 // ============================================================================
 // Exported SupabaseSyncService (drop-in replacement for FirestoreSyncService)
 // ============================================================================
@@ -3186,6 +3234,12 @@ export const SupabaseSyncService = {
     override: MgmerOverride
   ): Promise<{ synced: boolean; error?: string }> {
     return pushMgmerOverrideInternal(override);
+  },
+
+  async pushMgmerOverridesBatchToCloud(
+    overrides: MgmerOverride[]
+  ): Promise<{ synced: boolean; count: number; error?: string }> {
+    return pushMgmerOverridesBatchInternal(overrides);
   },
 
   watchMgmerOverrides(): () => void {

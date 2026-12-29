@@ -120,6 +120,24 @@ export const COMPREHENSIVE_UI_PHRASES_EN: Record<string, string> = {
   'Phiếu Xuất Kho nguồn:': 'Source Outbound Vouchers:',
   'Tìm nhanh Bản vẽ số, Mã vật tư, Diễn giải, Mã kiện hàng, Ghi chú...':
     'Quick search Drawing No., Material Code, Description, Package No., Remark...',
+  'Tạo phiếu MGMER tự động': 'Auto-Generate MGMER Voucher',
+  'Chọn các Số PYC tham chiếu cần tạo biên bản MGMER từ dữ liệu xuất kho Long Phú 1.':
+    'Select reference PYC numbers to generate MGMER vouchers from Long Phu 1 outbound data.',
+  'Tìm Số PYC tham chiếu, Số MGMER dự kiến, Phiếu xuất nguồn...':
+    'Search Reference PYC, Expected MGMER No., Source Outbound...',
+  'Không còn Số PYC nào chưa tạo phiếu MGMER': 'All eligible PYCs already have MGMER vouchers',
+  'Tất cả các Số PYC đủ điều kiện từ Kho Dự án Long Phú 1 (từ 01/01/2026) đều đã được tạo phiếu MGMER hoặc chưa có phiếu xuất kho mới.':
+    'All eligible PYC numbers from Long Phu 1 Project Warehouse (from 01/01/2026) already have MGMER vouchers or no new outbounds exist.',
+  'Không tìm thấy Số PYC phù hợp từ khóa': 'No matching PYC numbers found',
+  'Số Phiếu MGMER Dự Kiến': 'Expected MGMER Number',
+  'Tạo phiếu MGMER': 'Create MGMER Voucher',
+  'Chưa có phiếu MGMER nào được tạo': 'No MGMER vouchers created yet',
+  'Bấm nút "Tạo phiếu MGMER tự động" để chọn Số PYC tham chiếu cần lập biên bản giao nhận.':
+    'Click "Auto-Generate MGMER Voucher" to select reference PYCs for handover receipts.',
+  'Thử thay đổi bộ lọc ngày, hạng mục hoặc từ khóa tìm kiếm.':
+    'Try adjusting the date range, category filter, or search keywords.',
+  'Xác nhận xóa phiếu MGMER': 'Confirm Deleting MGMER Vouchers',
+  'Xác nhận xóa': 'Confirm Delete',
 
   // ===== MODAL CONTEXT & COMMON DIALOGS =====
   'Xác nhận thoát hộp thoại': 'Confirm Closing Dialog',

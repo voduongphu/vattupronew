@@ -230,6 +230,7 @@ export const MgmerEditModal: React.FC<MgmerEditModalProps> = ({
           quality: it.quality.trim(),
           remark: it.remark.trim()
         })),
+        state: 'edited',
         deleted: false,
         lastEditedBy: editorName || 'Admin',
         lastEditedAt: new Date(now).toISOString(),

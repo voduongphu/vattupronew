@@ -10,6 +10,11 @@ import {
   formatMgmerBilingualDate,
   applyMgmerOverrides,
   mergeMgmerOverridesMap,
+  resolveVisibleMgmerRecords,
+  getAvailablePycCandidatesForMgmer,
+  createAutoMgmerActivationOverride,
+  createMgmerRemovalOverride,
+  createMgmerResetToBaseOverride,
   type MgmerOverride
 } from './mgmerGenerator.ts';
 import { buildPrintPageMarginCss } from './printPageHeaders.ts';
@@ -388,5 +393,87 @@ describe('mgmerGenerator', () => {
     );
     assert.equal(merged2.changed, false);
     assert.equal(merged2.map['LP1-T08-CDS-MR-0001'].mgmerCode, 'NEW');
+  });
+
+  it('supports manual opt-in MGMER creation, Admin edit/reset, Admin removal, and re-creation', () => {
+    const outbounds: OutboundReceipt[] = [
+      makeOutbound({
+        id: 'o-1',
+        issueCode: 'PX-LP-2026-0401',
+        issueDate: '2026-06-10',
+        requestNo: 'LP1-T08-CDS-MR-0010'
+      }),
+      makeOutbound({
+        id: 'o-2',
+        issueCode: 'PX-LP-2026-0402',
+        issueDate: '2026-06-12',
+        requestNo: 'LP1-T08-DUCT-MR-0011'
+      })
+    ];
+    const baseRecords = generateMgmerRecords({ outbounds, warehouses: SAMPLE_WAREHOUSES });
+    assert.equal(baseRecords.length, 2);
+
+    // 1. Before any manual creation: visible list is empty, both PYCs are available candidates
+    assert.equal(resolveVisibleMgmerRecords(baseRecords, {}).length, 0);
+    assert.equal(getAvailablePycCandidatesForMgmer(baseRecords, {}).length, 2);
+
+    // 2. User manually generates 1 PYC ('auto' state) -> appears unedited, remaining 1 stays in picker
+    const targetRec = baseRecords.find((r) => r.referencePyc === 'LP1-T08-CDS-MR-0010')!;
+    const autoOv = createAutoMgmerActivationOverride(targetRec, 'Staff A', undefined, 1000);
+    assert.equal(autoOv.state, 'auto');
+    assert.equal(autoOv.deleted, false);
+
+    let overrides: Record<string, MgmerOverride> = { [autoOv.pycGroupKey]: autoOv };
+    const visibleAfterCreate = resolveVisibleMgmerRecords(baseRecords, overrides);
+    assert.equal(visibleAfterCreate.length, 1);
+    assert.equal(visibleAfterCreate[0].referencePyc, 'LP1-T08-CDS-MR-0010');
+    assert.equal(visibleAfterCreate[0].isEdited, undefined);
+    assert.equal(visibleAfterCreate[0].items.length, targetRec.items.length);
+    assert.equal(getAvailablePycCandidatesForMgmer(baseRecords, overrides).length, 1);
+
+    // 3. Admin edits the voucher -> state: 'edited', shows isEdited: true
+    const editedOv: MgmerOverride = {
+      ...autoOv,
+      mgmerCode: 'LP1-PTSC08-CDS-MGMER-0010-EDITED',
+      items: targetRec.items,
+      state: 'edited',
+      deleted: false,
+      updatedAt: 2000
+    };
+    overrides = { [editedOv.pycGroupKey]: editedOv };
+    const visibleAfterEdit = resolveVisibleMgmerRecords(baseRecords, overrides);
+    assert.equal(visibleAfterEdit.length, 1);
+    assert.equal(visibleAfterEdit[0].isEdited, true);
+    assert.equal(visibleAfterEdit[0].mgmerCode, 'LP1-PTSC08-CDS-MGMER-0010-EDITED');
+
+    // 4. Admin resets to original -> reverts to live base data while staying in visible list
+    const resetOv = createMgmerResetToBaseOverride(targetRec, 'Admin', editedOv.updatedAt, 2000);
+    assert.ok(resetOv.updatedAt > editedOv.updatedAt);
+    overrides = { [resetOv.pycGroupKey]: resetOv };
+    const visibleAfterReset = resolveVisibleMgmerRecords(baseRecords, overrides);
+    assert.equal(visibleAfterReset.length, 1);
+    assert.equal(visibleAfterReset[0].isEdited, undefined);
+    assert.equal(visibleAfterReset[0].mgmerCode, targetRec.mgmerCode);
+
+    // 5. Admin deletes the voucher -> removed from list and PYC re-appears in candidates
+    const removalOv = createMgmerRemovalOverride(targetRec, 'Admin', resetOv.updatedAt, 2000);
+    assert.equal(removalOv.state, 'removed');
+    assert.equal(removalOv.deleted, true);
+    assert.ok(removalOv.updatedAt > resetOv.updatedAt);
+    overrides = { [removalOv.pycGroupKey]: removalOv };
+    assert.equal(resolveVisibleMgmerRecords(baseRecords, overrides).length, 0);
+    assert.equal(getAvailablePycCandidatesForMgmer(baseRecords, overrides).length, 2);
+
+    // 6. Re-creating later beats the removal tombstone via monotonic updatedAt and LWW merge
+    const recreateOv = createAutoMgmerActivationOverride(
+      targetRec,
+      'Staff B',
+      removalOv.updatedAt,
+      2000
+    );
+    assert.ok(recreateOv.updatedAt > removalOv.updatedAt);
+    const merged = mergeMgmerOverridesMap(overrides, { [recreateOv.pycGroupKey]: recreateOv });
+    assert.equal(merged.changed, true);
+    assert.equal(resolveVisibleMgmerRecords(baseRecords, merged.map).length, 1);
   });
 });

@@ -14,7 +14,9 @@ import {
   Package,
   ClipboardList,
   CheckCircle2,
-  Info,
+  FilePlus2,
+  Trash2,
+  AlertTriangle,
   Pencil,
   X
 } from 'lucide-react';
@@ -35,13 +37,18 @@ import {
 } from '../../utils/additiveMerge';
 import {
   generateMgmerRecords,
-  applyMgmerOverrides,
+  resolveVisibleMgmerRecords,
+  getAvailablePycCandidatesForMgmer,
+  createAutoMgmerActivationOverride,
+  createMgmerRemovalOverride,
+  createMgmerResetToBaseOverride,
   MGMER_START_DATE,
   type MgmerRecord,
   type MgmerOverride
 } from '../../utils/mgmerGenerator';
 import { MgmerPrintModal, exportMgmerToExcel } from './MgmerPrintModal';
 import { MgmerEditModal } from './MgmerEditModal';
+import { MgmerGenerateModal } from './MgmerGenerateModal';
 
 type MgmerSortField = 'date' | 'code' | 'pyc';
 type SortOrder = 'asc' | 'desc';
@@ -68,9 +75,13 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
 
-  // Detail Modal, Edit Modal (Admin only) & Print Modal
+  // Detail Modal, Edit Modal (Admin only), Generate Modal, Delete Confirm (Admin only) & Print Modal
   const [viewingMgmer, setViewingMgmer] = useState<MgmerRecord | null>(null);
   const [editingMgmer, setEditingMgmer] = useState<MgmerRecord | null>(null);
+  const [isGenerateModalOpen, setIsGenerateModalOpen] = useState(false);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
+  const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
+  const [isDeletingSelected, setIsDeletingSelected] = useState(false);
   const [detailSearch, setDetailSearch] = useState('');
   const [detailPage, setDetailPage] = useState(1);
   const [detailPageSize, setDetailPageSize] = useState(50);
@@ -131,15 +142,24 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
     );
   }, [outbounds, authorizedWarehouses, currentUser, isAdmin]);
 
-  // Auto-generate MGMER records for Long Phú 1 project warehouse & date >= 2026-01-01, then apply Admin overrides
-  const allMgmerRecords = useMemo(() => {
-    const base = generateMgmerRecords({
+  // All eligible Long Phú 1 PYC groups (>= 2026-01-01) derived from outbound receipts
+  const baseMgmerRecords = useMemo(() => {
+    return generateMgmerRecords({
       outbounds: authorizedOutbounds,
       warehouses,
       startDate: MGMER_START_DATE
     });
-    return applyMgmerOverrides(base, mgmerOverrides);
-  }, [authorizedOutbounds, warehouses, mgmerOverrides]);
+  }, [authorizedOutbounds, warehouses]);
+
+  // Only show MGMER vouchers explicitly created by users or previously edited
+  const allMgmerRecords = useMemo(() => {
+    return resolveVisibleMgmerRecords(baseMgmerRecords, mgmerOverrides);
+  }, [baseMgmerRecords, mgmerOverrides]);
+
+  // PYC candidates not yet created (or deleted by Admin) for manual generation modal
+  const availablePycCandidates = useMemo(() => {
+    return getAvailablePycCandidatesForMgmer(baseMgmerRecords, mgmerOverrides);
+  }, [baseMgmerRecords, mgmerOverrides]);
 
   // Keep open detail modal synced if receipts or overrides update in background
   useEffect(() => {
@@ -147,8 +167,32 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
     const updated = allMgmerRecords.find((r) => r.id === viewingMgmer.id);
     if (updated) {
       setViewingMgmer(updated);
+    } else {
+      setViewingMgmer(null);
     }
   }, [allMgmerRecords, viewingMgmer]);
+
+  // Prune admin selection when records are removed or user loses admin role
+  useEffect(() => {
+    if (!isAdmin) {
+      setSelectedKeys((prev) => (prev.size > 0 ? new Set() : prev));
+      return;
+    }
+    setSelectedKeys((prev) => {
+      if (prev.size === 0) return prev;
+      const valid = new Set(allMgmerRecords.map((r) => r.pycGroupKey));
+      let changed = false;
+      const next = new Set<string>();
+      prev.forEach((k) => {
+        if (valid.has(k)) {
+          next.add(k);
+        } else {
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
+    });
+  }, [allMgmerRecords, isAdmin]);
 
   const availableSystems = useMemo(() => {
     const set = new Set<string>();
@@ -308,13 +352,108 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
   const handleResetMgmerOverride = async (pycGroupKey: string) => {
     if (!isAdmin) return;
     const editorName = currentUser?.fullName || currentUser?.username || 'Admin';
-    const tombstone = StorageService.deleteMgmerOverride(pycGroupKey, editorName);
+    const baseRec = baseMgmerRecords.find((r) => r.pycGroupKey === pycGroupKey);
+    const prevUpdatedAt = mgmerOverrides[pycGroupKey]?.updatedAt;
+    const resetOv = baseRec
+      ? createMgmerResetToBaseOverride(baseRec, editorName, prevUpdatedAt)
+      : StorageService.deleteMgmerOverride(pycGroupKey, editorName);
+    const saved = baseRec ? StorageService.saveMgmerOverride(resetOv) : resetOv;
     setMgmerOverrides(StorageService.getMgmerOverrides());
-    const cloudRes = await SupabaseSyncService.pushMgmerOverrideToCloud(tombstone);
+    const cloudRes = await SupabaseSyncService.pushMgmerOverrideToCloud(saved);
     if (cloudRes.synced) {
       showToast('Đã khôi phục phiếu MGMER về dữ liệu gốc và đồng bộ Cloud.', 'success');
     } else {
       showToast('Đã khôi phục phiếu MGMER về dữ liệu gốc trên thiết bị này.', 'info');
+    }
+  };
+
+  const handleGenerateSelectedPycs = async (chosenRecords: MgmerRecord[]) => {
+    if (chosenRecords.length === 0) return;
+    const actorName = currentUser?.fullName || currentUser?.username || 'User';
+    const currentMap = StorageService.getMgmerOverrides();
+    const overridesToSave = chosenRecords.map((rec) =>
+      createAutoMgmerActivationOverride(rec, actorName, currentMap[rec.pycGroupKey]?.updatedAt)
+    );
+    const savedList = StorageService.saveMgmerOverridesBatch(overridesToSave);
+    setMgmerOverrides(StorageService.getMgmerOverrides());
+
+    const cloudRes = await SupabaseSyncService.pushMgmerOverridesBatchToCloud(savedList);
+    if (cloudRes.synced) {
+      showToast(`Đã tạo ${savedList.length} phiếu MGMER và đồng bộ Cloud.`, 'success');
+    } else {
+      showToast(`Đã tạo ${savedList.length} phiếu MGMER trên thiết bị này.`, 'info');
+    }
+  };
+
+  // Admin checkbox selection helpers
+  const allPagedSelected =
+    isAdmin &&
+    pagedRecords.length > 0 &&
+    pagedRecords.every((r) => selectedKeys.has(r.pycGroupKey));
+
+  const somePagedSelected =
+    isAdmin &&
+    pagedRecords.some((r) => selectedKeys.has(r.pycGroupKey)) &&
+    !allPagedSelected;
+
+  const toggleSelectRow = (pycGroupKey: string) => {
+    if (!isAdmin) return;
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(pycGroupKey)) {
+        next.delete(pycGroupKey);
+      } else {
+        next.add(pycGroupKey);
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectAllOnPage = () => {
+    if (!isAdmin) return;
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (allPagedSelected) {
+        pagedRecords.forEach((r) => next.delete(r.pycGroupKey));
+      } else {
+        pagedRecords.forEach((r) => next.add(r.pycGroupKey));
+      }
+      return next;
+    });
+  };
+
+  const handleSelectAllFiltered = () => {
+    if (!isAdmin) return;
+    setSelectedKeys(new Set(filteredRecords.map((r) => r.pycGroupKey)));
+  };
+
+  const selectedRecordsForDelete = useMemo(
+    () => allMgmerRecords.filter((r) => selectedKeys.has(r.pycGroupKey)),
+    [allMgmerRecords, selectedKeys]
+  );
+
+  const handleConfirmDeleteSelected = async () => {
+    if (!isAdmin || selectedRecordsForDelete.length === 0 || isDeletingSelected) return;
+    setIsDeletingSelected(true);
+    try {
+      const actorName = currentUser?.fullName || currentUser?.username || 'Admin';
+      const currentMap = StorageService.getMgmerOverrides();
+      const removals = selectedRecordsForDelete.map((rec) =>
+        createMgmerRemovalOverride(rec, actorName, currentMap[rec.pycGroupKey]?.updatedAt)
+      );
+      const savedList = StorageService.saveMgmerOverridesBatch(removals);
+      setMgmerOverrides(StorageService.getMgmerOverrides());
+      setSelectedKeys(new Set());
+      setIsDeleteConfirmOpen(false);
+
+      const cloudRes = await SupabaseSyncService.pushMgmerOverridesBatchToCloud(savedList);
+      if (cloudRes.synced) {
+        showToast(`Đã xóa ${savedList.length} phiếu MGMER và đồng bộ Cloud.`, 'success');
+      } else {
+        showToast(`Đã xóa ${savedList.length} phiếu MGMER trên thiết bị này.`, 'info');
+      }
+    } finally {
+      setIsDeletingSelected(false);
     }
   };
 
@@ -375,23 +514,29 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
       {/* Header Banner */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 sm:p-5">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div className="flex items-start gap-3">
+          <div className="flex items-center gap-3">
             <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-rose-600 to-blue-700 text-white flex items-center justify-center shadow-sm shrink-0">
               <FileCheck2 className="w-5 h-5" />
             </div>
-            <div>
-              <h1 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">
-                Quản Lý MGMER (Minutes of Goods, Materials, Equipment Receipt)
-              </h1>
-              <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-                Tự động sinh biên bản giao nhận MGMER từ chi tiết các PYC thuộc{' '}
-                <strong className="text-slate-700">Kho Dự án Long Phú 1</strong> có ngày xuất kho từ{' '}
-                <strong className="text-rose-700">01/01/2026</strong> đến nay.
-              </p>
-            </div>
+            <h1 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">
+              Quản Lý MGMER (Minutes of Goods, Materials, Equipment Receipt)
+            </h1>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsGenerateModalOpen(true)}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-xs transition whitespace-nowrap"
+            >
+              <FilePlus2 className="w-4 h-4" />
+              <span>Tạo phiếu MGMER tự động</span>
+              {availablePycCandidates.length > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.5 rounded-md bg-white/20 text-[11px] font-mono tabular-nums">
+                  {availablePycCandidates.length}
+                </span>
+              )}
+            </button>
             <button
               type="button"
               disabled={filteredRecords.length === 0}
@@ -401,18 +546,6 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
               <FileSpreadsheet className="w-4 h-4" />
               <span>Xuất Danh Sách Excel</span>
             </button>
-          </div>
-        </div>
-
-        {/* Rule Notice Strip */}
-        <div className="mt-3.5 px-3.5 py-2.5 rounded-xl bg-blue-50/80 border border-blue-200/70 flex items-start gap-2 text-xs text-blue-900">
-          <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
-          <div className="leading-relaxed">
-            Quy tắc sinh mã tự động: Ví dụ số PYC{' '}
-            <span className="font-mono font-bold text-slate-800">LP1-T08-CDS-MR-0001</span> →{' '}
-            <span className="font-mono font-bold text-rose-700">LP1-PTSC08-CDS-MGMER-0001</span>.
-            Chỉ áp dụng riêng cho <strong>Kho Dự án Long Phú 1</strong> và các phiếu từ ngày{' '}
-            <strong>01/01/2026</strong> trở đi.
           </div>
         </div>
       </div>
@@ -540,12 +673,64 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
         </div>
       </div>
 
+      {/* Admin Bulk Selection Action Bar */}
+      {isAdmin && selectedKeys.size > 0 && (
+        <div className="bg-rose-50 border border-rose-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2.5 shadow-xs">
+          <div className="flex flex-wrap items-center gap-2.5 text-xs text-rose-900">
+            <span className="font-bold">
+              Đã chọn <span className="font-mono text-rose-700">{selectedKeys.size}</span> phiếu MGMER
+            </span>
+            {filteredRecords.length > selectedKeys.size && (
+              <button
+                type="button"
+                onClick={handleSelectAllFiltered}
+                className="text-blue-700 hover:text-blue-900 underline font-semibold"
+              >
+                Chọn tất cả {filteredRecords.length} phiếu đang lọc
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSelectedKeys(new Set())}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition"
+            >
+              Bỏ chọn
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsDeleteConfirmOpen(true)}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shadow-xs transition"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Xóa đã chọn ({selectedKeys.size})</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main MGMER List Table */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-clip">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[1020px] text-left text-xs">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
               <tr>
+                {isAdmin && (
+                  <th className="p-3 w-11 text-center">
+                    <input
+                      type="checkbox"
+                      checked={allPagedSelected}
+                      ref={(el) => {
+                        if (el) el.indeterminate = somePagedSelected;
+                      }}
+                      disabled={pagedRecords.length === 0}
+                      onChange={toggleSelectAllOnPage}
+                      aria-label="Chọn tất cả phiếu MGMER trang này"
+                      className="w-4 h-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer disabled:opacity-40"
+                    />
+                  </th>
+                )}
                 <th className="p-3 w-12 text-center">STT</th>
                 <th className="p-3">
                   <button
@@ -588,29 +773,60 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
             <tbody className="divide-y divide-slate-100">
               {pagedRecords.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="p-10 text-center">
-                    <div className="max-w-md mx-auto space-y-2">
+                  <td colSpan={isAdmin ? 11 : 10} className="p-10 text-center">
+                    <div className="max-w-md mx-auto space-y-3">
                       <FileCheck2 className="w-9 h-9 text-slate-300 mx-auto" />
                       <div className="font-bold text-slate-700 text-sm">
-                        Chưa có phiếu MGMER nào phù hợp điều kiện
+                        {allMgmerRecords.length === 0
+                          ? 'Chưa có phiếu MGMER nào được tạo'
+                          : 'Chưa có phiếu MGMER nào phù hợp điều kiện'}
                       </div>
                       <p className="text-xs text-slate-500 leading-relaxed">
-                        Hệ thống tự động tạo MGMER từ các phiếu xuất kho thuộc{' '}
-                        <strong>Kho Dự án Long Phú 1</strong> có nhập <strong>Số PYC/PĐX</strong>{' '}
-                        và ngày lập từ <strong>01/01/2026</strong> trở đi.
+                        {allMgmerRecords.length === 0
+                          ? 'Bấm nút "Tạo phiếu MGMER tự động" để chọn Số PYC tham chiếu cần lập biên bản giao nhận.'
+                          : 'Thử thay đổi bộ lọc ngày, hạng mục hoặc từ khóa tìm kiếm.'}
                       </p>
+                      {allMgmerRecords.length === 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setIsGenerateModalOpen(true)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-xs transition"
+                        >
+                          <FilePlus2 className="w-4 h-4" />
+                          <span>Tạo phiếu MGMER tự động</span>
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>
               ) : (
                 pagedRecords.map((rec, idx) => {
                   const rowNum = (safeCurrentPage - 1) * pageSize + idx + 1;
+                  const isRowSelected = isAdmin && selectedKeys.has(rec.pycGroupKey);
                   return (
                     <tr
                       key={rec.id}
-                      className="hover:bg-blue-50/40 transition-colors cursor-pointer"
+                      className={`transition-colors cursor-pointer ${
+                        isRowSelected ? 'bg-rose-50/50 hover:bg-rose-50/80' : 'hover:bg-blue-50/40'
+                      }`}
                       onClick={() => handleOpenDetail(rec)}
                     >
+                      {isAdmin && (
+                        <td
+                          className="p-3 text-center"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isRowSelected}
+                            onChange={() => toggleSelectRow(rec.pycGroupKey)}
+                            aria-label={`Chọn phiếu MGMER ${rec.mgmerCode}`}
+                            className="w-4 h-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer"
+                          />
+                        </td>
+                      )}
                       <td className="p-3 text-center font-mono text-slate-400">
                         {rowNum.toLocaleString('vi-VN')}
                       </td>
@@ -975,6 +1191,96 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
               itemLabel="mục hàng"
               className="shrink-0 bg-slate-50 border-t border-slate-200 shadow-[0_-4px_12px_-4px_rgba(15,23,42,0.08)]"
             />
+          </div>
+        </div>
+      )}
+
+      {/* Manual PYC Picker Modal for Creating MGMER Vouchers */}
+      <MgmerGenerateModal
+        isOpen={isGenerateModalOpen}
+        candidates={availablePycCandidates}
+        onClose={() => setIsGenerateModalOpen(false)}
+        onGenerate={handleGenerateSelectedPycs}
+      />
+
+      {/* Admin-Only Bulk Delete Confirmation Modal */}
+      {isAdmin && isDeleteConfirmOpen && selectedRecordsForDelete.length > 0 && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-3 overscroll-contain">
+          <ModalGuard
+            title="Xác nhận xóa phiếu MGMER"
+            onClose={() => {
+              if (!isDeletingSelected) setIsDeleteConfirmOpen(false);
+            }}
+          />
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden animate-in zoom-in-95">
+            <div className="p-4 sm:p-5 border-b border-slate-100 bg-rose-50/70 flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+                    Xác nhận xóa phiếu MGMER
+                  </h3>
+                  <p className="text-xs text-rose-700 font-medium mt-0.5">
+                    Xóa {selectedRecordsForDelete.length} phiếu MGMER đã chọn (Admin)
+                  </p>
+                </div>
+              </div>
+              <ModalCloseButton
+                onClick={() => {
+                  if (!isDeletingSelected) setIsDeleteConfirmOpen(false);
+                }}
+              />
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-3 text-xs text-slate-600">
+              <p className="leading-relaxed">
+                Các phiếu MGMER sau sẽ bị xóa khỏi danh sách quản lý MGMER. Phiếu xuất kho gốc bên
+                tab <strong>Quản Lý Xuất Kho</strong> không bị ảnh hưởng và bạn có thể tạo lại bất
+                kỳ lúc nào.
+              </p>
+              <div className="max-h-40 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-2.5 space-y-1.5">
+                {selectedRecordsForDelete.slice(0, 10).map((rec) => (
+                  <div
+                    key={rec.pycGroupKey}
+                    className="flex items-center justify-between gap-2 text-[11px]"
+                  >
+                    <span className="font-mono font-bold text-rose-700 truncate" data-user-content="true">
+                      {rec.mgmerCode}
+                    </span>
+                    <span className="font-mono text-slate-500 shrink-0" data-user-content="true">
+                      {rec.referencePyc}
+                    </span>
+                  </div>
+                ))}
+                {selectedRecordsForDelete.length > 10 && (
+                  <div className="text-[11px] text-slate-500 font-medium pt-1 border-t border-slate-200">
+                    ...và {selectedRecordsForDelete.length - 10} phiếu khác
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="p-4 border-t border-slate-100 bg-slate-50 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={isDeletingSelected}
+                onClick={() => setIsDeleteConfirmOpen(false)}
+                className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold transition"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingSelected}
+                onClick={handleConfirmDeleteSelected}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold shadow-xs transition"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Xác nhận xóa</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

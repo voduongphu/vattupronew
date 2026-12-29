@@ -79,6 +79,8 @@ export interface MgmerRecord {
   totalWeightKg: number;
 }
 
+export type MgmerOverrideState = 'auto' | 'edited' | 'removed';
+
 export interface MgmerOverride {
   pycGroupKey: string;
   mgmerCode: string;
@@ -94,6 +96,13 @@ export interface MgmerOverride {
   signerPtscLp: string;
   signerOwner: string;
   items: MgmerItemDetail[];
+  /**
+   * Lifecycle state of an MGMER voucher tied to a PYC group:
+   * - 'auto': explicitly created by user; renders live outbound data without 'Đã sửa' badge
+   * - 'edited' (or undefined with !deleted for legacy records): Admin-customized MGMER
+   * - 'removed' (or deleted === true): deleted from MGMER list by Admin; PYC becomes available again
+   */
+  state?: MgmerOverrideState;
   deleted?: boolean;
   lastEditedBy: string;
   lastEditedAt: string;
@@ -575,7 +584,7 @@ export function applyMgmerOverrides(
 
   const merged = records.map((rec) => {
     const ov = overrides[rec.pycGroupKey] || overrides[normalizePycGroupKey(rec.referencePyc)];
-    if (!ov || ov.deleted) return rec;
+    if (!ov || ov.deleted || ov.state === 'auto' || ov.state === 'removed') return rec;
 
     const cleanItems: MgmerItemDetail[] = Array.isArray(ov.items)
       ? ov.items.map((it, idx) => ({
@@ -671,4 +680,143 @@ export function mergeMgmerOverridesMap(
   }
 
   return { map: next, changed };
+}
+
+/**
+ * Checks whether an MGMER override entry marks the corresponding PYC as actively created
+ * and visible in the MGMER list (either auto-linked, Admin-edited, or legacy non-deleted).
+ */
+export function isMgmerRecordActiveInOverrides(ov?: MgmerOverride | null): boolean {
+  if (!ov) return false;
+  if (ov.deleted || ov.state === 'removed') return false;
+  return true;
+}
+
+/**
+ * Resolves only the MGMER vouchers that have been explicitly created (opt-in) or previously
+ * saved/edited, excluding uncreated PYCs and Admin-removed vouchers.
+ */
+export function resolveVisibleMgmerRecords(
+  baseRecords: MgmerRecord[],
+  overrides: Record<string, MgmerOverride> = {}
+): MgmerRecord[] {
+  if (!Array.isArray(baseRecords) || baseRecords.length === 0) return [];
+  if (!overrides || Object.keys(overrides).length === 0) return [];
+
+  const activeBase = baseRecords.filter((rec) => {
+    const ov = overrides[rec.pycGroupKey] || overrides[normalizePycGroupKey(rec.referencePyc)];
+    return isMgmerRecordActiveInOverrides(ov);
+  });
+
+  if (activeBase.length === 0) return [];
+  return applyMgmerOverrides(activeBase, overrides);
+}
+
+/**
+ * Returns eligible PYC candidates from Long Phú 1 outbounds that have NOT been created as
+ * MGMER vouchers yet (or were previously deleted by Admin), sorted newest first.
+ */
+export function getAvailablePycCandidatesForMgmer(
+  baseRecords: MgmerRecord[],
+  overrides: Record<string, MgmerOverride> = {}
+): MgmerRecord[] {
+  if (!Array.isArray(baseRecords) || baseRecords.length === 0) return [];
+  return baseRecords.filter((rec) => {
+    const ov = overrides[rec.pycGroupKey] || overrides[normalizePycGroupKey(rec.referencePyc)];
+    return !isMgmerRecordActiveInOverrides(ov);
+  });
+}
+
+function nextMonotonicTimestamp(prevUpdatedAt?: number, nowMs?: number): number {
+  const baseNow = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
+  const prev = Number(prevUpdatedAt) || 0;
+  return Math.max(baseNow, prev + 1);
+}
+
+/**
+ * Builds an opt-in 'auto' MGMER override record when a user manually creates an MGMER from a PYC.
+ * Because `state === 'auto'`, `applyMgmerOverrides` keeps live outbound line items & totals intact.
+ */
+export function createAutoMgmerActivationOverride(
+  rec: MgmerRecord,
+  actorName: string,
+  prevUpdatedAt?: number,
+  nowMs?: number
+): MgmerOverride {
+  const ts = nextMonotonicTimestamp(prevUpdatedAt, nowMs);
+  const key = normalizePycGroupKey(rec.pycGroupKey || rec.referencePyc);
+  return {
+    pycGroupKey: key,
+    mgmerCode: rec.mgmerCode,
+    referencePyc: rec.referencePyc,
+    system: rec.system || '',
+    date: rec.date || '',
+    receivingParty: rec.receivingParty || MGMER_DEFAULT_RECEIVING_PARTY,
+    deliveringPartyVi: rec.deliveringPartyVi || MGMER_DEFAULT_DELIVERING_PARTY_VI,
+    deliveringPartyEn: rec.deliveringPartyEn || MGMER_DEFAULT_DELIVERING_PARTY_EN,
+    notes: '',
+    signerSubcontractor: MGMER_DEFAULT_SIGNER_SUBCONTRACTOR,
+    signerConsortium: MGMER_DEFAULT_SIGNER_CONSORTIUM,
+    signerPtscLp: MGMER_DEFAULT_SIGNER_PTSC_LP,
+    signerOwner: MGMER_DEFAULT_SIGNER_OWNER,
+    items: [],
+    state: 'auto',
+    deleted: false,
+    lastEditedBy: actorName || 'User',
+    lastEditedAt: new Date(ts).toISOString(),
+    updatedAt: ts
+  };
+}
+
+/**
+ * Resets an Admin-edited MGMER voucher back to live outbound data while keeping it visible in the list.
+ */
+export function createMgmerResetToBaseOverride(
+  rec: MgmerRecord,
+  actorName: string,
+  prevUpdatedAt?: number,
+  nowMs?: number
+): MgmerOverride {
+  return createAutoMgmerActivationOverride(rec, actorName || 'Admin', prevUpdatedAt, nowMs);
+}
+
+/**
+ * Marks an MGMER voucher as removed from the MGMER list (Admin action).
+ * Original Outbound Receipts remain untouched, and the PYC becomes available again for re-creation.
+ */
+export function createMgmerRemovalOverride(
+  rec: {
+    pycGroupKey: string;
+    mgmerCode?: string;
+    referencePyc?: string;
+    system?: string;
+    date?: string;
+  },
+  actorName: string,
+  prevUpdatedAt?: number,
+  nowMs?: number
+): MgmerOverride {
+  const ts = nextMonotonicTimestamp(prevUpdatedAt, nowMs);
+  const key = normalizePycGroupKey(rec.pycGroupKey || rec.referencePyc || '');
+  return {
+    pycGroupKey: key,
+    mgmerCode: rec.mgmerCode || '',
+    referencePyc: rec.referencePyc || '',
+    system: rec.system || '',
+    date: rec.date || '',
+    receivingParty: '',
+    deliveringPartyVi: '',
+    deliveringPartyEn: '',
+    notes: '',
+    signerSubcontractor: '',
+    signerConsortium: '',
+    signerPtscLp: '',
+    signerOwner: '',
+    items: [],
+    state: 'removed',
+    deleted: true,
+    lastEditedBy: actorName || 'Admin',
+    lastEditedAt: new Date(ts).toISOString(),
+    updatedAt: ts
+  };
 }

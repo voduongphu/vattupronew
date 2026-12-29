@@ -4070,11 +4070,13 @@ export const StorageService = {
   saveMgmerOverride(override: MgmerOverride): MgmerOverride {
     const key = normalizePycGroupKey(override.pycGroupKey);
     const current = { ...this.getMgmerOverrides() };
+    const existing = current[key];
+    const prevTs = Number(existing?.updatedAt) || 0;
     const stamped: MgmerOverride = {
       ...override,
       pycGroupKey: key,
       deleted: Boolean(override.deleted),
-      updatedAt: Math.max(Number(override.updatedAt) || 0, Date.now())
+      updatedAt: Math.max(Number(override.updatedAt) || 0, prevTs + 1, Date.now())
     };
     current[key] = stamped;
     setItem(STORAGE_KEYS.MGMER_OVERRIDES, current);
@@ -4082,11 +4084,38 @@ export const StorageService = {
     return stamped;
   },
 
+  saveMgmerOverridesBatch(overrides: MgmerOverride[]): MgmerOverride[] {
+    if (!Array.isArray(overrides) || overrides.length === 0) return [];
+    const current = { ...this.getMgmerOverrides() };
+    const now = Date.now();
+    const savedList: MgmerOverride[] = [];
+
+    for (const ov of overrides) {
+      const key = normalizePycGroupKey(ov.pycGroupKey);
+      if (!key) continue;
+      const prevTs = Number(current[key]?.updatedAt) || 0;
+      const stamped: MgmerOverride = {
+        ...ov,
+        pycGroupKey: key,
+        deleted: Boolean(ov.deleted),
+        updatedAt: Math.max(Number(ov.updatedAt) || 0, prevTs + 1, now)
+      };
+      current[key] = stamped;
+      savedList.push(stamped);
+    }
+
+    if (savedList.length > 0) {
+      setItem(STORAGE_KEYS.MGMER_OVERRIDES, current);
+      notifySubscribers();
+    }
+    return savedList;
+  },
+
   deleteMgmerOverride(pycGroupKey: string, editedBy = ''): MgmerOverride {
     const key = normalizePycGroupKey(pycGroupKey);
     const current = { ...this.getMgmerOverrides() };
     const existing = current[key];
-    const now = Date.now();
+    const now = Math.max(Date.now(), (Number(existing?.updatedAt) || 0) + 1);
     const tombstone: MgmerOverride = {
       pycGroupKey: key,
       mgmerCode: existing?.mgmerCode || '',
@@ -4102,6 +4131,7 @@ export const StorageService = {
       signerPtscLp: '',
       signerOwner: '',
       items: [],
+      state: 'removed',
       deleted: true,
       lastEditedBy: editedBy || getLocalActorId(),
       lastEditedAt: new Date(now).toISOString(),
