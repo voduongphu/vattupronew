@@ -1,0 +1,144 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  normalizeSupabaseConfig,
+  mapSupabaseUser,
+  buildOAuthRedirectUrl,
+  isSameOriginOAuthMessage,
+  classifySupabaseAuthError,
+  isSupabaseSchemaMissingError,
+  isSupabaseRateLimitOrQuotaError,
+  isSupabasePermissionError,
+  formatSupabaseDbError,
+  hasOAuthCallbackParams
+} from './supabaseSyncHelpers';
+
+test('normalizeSupabaseConfig validates real URLs and rejects empty or placeholder values', () => {
+  assert.equal(normalizeSupabaseConfig('', '').configured, false);
+  assert.equal(
+    normalizeSupabaseConfig('https://YOUR_PROJECT_REF.supabase.co', 'YOUR_SUPABASE_ANON_KEY').configured,
+    false
+  );
+  assert.equal(normalizeSupabaseConfig('javascript:alert(1)', 'anon-key-123').configured, false);
+  assert.equal(normalizeSupabaseConfig('http://evil.example.com', 'anon-key-123').configured, false);
+
+  const valid = normalizeSupabaseConfig('https://abcdefg.supabase.co/', 'eyJhbGciOiJIUzI1NiJ9.test');
+  assert.equal(valid.configured, true);
+  assert.equal(valid.url, 'https://abcdefg.supabase.co');
+  assert.equal(valid.anonKey, 'eyJhbGciOiJIUzI1NiJ9.test');
+
+  const localValid = normalizeSupabaseConfig('http://localhost:54321', 'local-anon-key');
+  assert.equal(localValid.configured, true);
+});
+
+test('mapSupabaseUser maps Google OAuth user metadata into normalized CloudAuthUser', () => {
+  assert.equal(mapSupabaseUser(null), null);
+  assert.equal(mapSupabaseUser({}), null);
+
+  const mapped = mapSupabaseUser({
+    id: '550e8400-e29b-41d4-a716-446655440000',
+    email: 'voduongphu@gmail.com',
+    email_confirmed_at: '2026-01-01T00:00:00Z',
+    app_metadata: { provider: 'google' },
+    user_metadata: {
+      full_name: 'Võ Dương Phú',
+      avatar_url: 'https://lh3.googleusercontent.com/avatar.png',
+      email_verified: true
+    }
+  });
+
+  assert.deepEqual(mapped, {
+    uid: '550e8400-e29b-41d4-a716-446655440000',
+    email: 'voduongphu@gmail.com',
+    displayName: 'Võ Dương Phú',
+    emailVerified: true,
+    avatarUrl: 'https://lh3.googleusercontent.com/avatar.png',
+    provider: 'google'
+  });
+
+  const unverifiedEmailUser = mapSupabaseUser({
+    id: 'u-2',
+    email: 'staff@company.com',
+    app_metadata: { provider: 'email' },
+    user_metadata: { name: 'Staff' }
+  });
+  assert.equal(unverifiedEmailUser?.emailVerified, false);
+  assert.equal(unverifiedEmailUser?.displayName, 'Staff');
+});
+
+test('buildOAuthRedirectUrl produces clean same-origin callback URLs', () => {
+  assert.equal(
+    buildOAuthRedirectUrl('https://inventory.example.com/', '/'),
+    'https://inventory.example.com/'
+  );
+  assert.equal(
+    buildOAuthRedirectUrl('https://inventory.example.com', 'app/dashboard'),
+    'https://inventory.example.com/app/dashboard'
+  );
+});
+
+test('isSameOriginOAuthMessage strictly enforces same-origin validation', () => {
+  assert.equal(
+    isSameOriginOAuthMessage(
+      'https://app.example.com',
+      'https://app.example.com',
+      { type: 'vtp:supabase-oauth-complete', email: 'a@b.com' }
+    ),
+    true
+  );
+  assert.equal(
+    isSameOriginOAuthMessage(
+      'https://evil.example.com',
+      'https://app.example.com',
+      { type: 'vtp:supabase-oauth-complete' }
+    ),
+    false
+  );
+  assert.equal(
+    isSameOriginOAuthMessage(
+      'https://app.example.com',
+      'https://app.example.com',
+      { type: 'other-event' }
+    ),
+    false
+  );
+});
+
+test('classifySupabaseAuthError maps auth failure modes to clear Vietnamese guidance', () => {
+  assert.match(
+    classifySupabaseAuthError({ code: 'SUPABASE_NOT_CONFIGURED' }),
+    /VITE_SUPABASE_URL/
+  );
+  assert.match(
+    classifySupabaseAuthError({ message: 'Unsupported provider: provider is not enabled' }),
+    /Google OAuth chưa được bật/
+  );
+  assert.match(
+    classifySupabaseAuthError({ message: 'redirect_uri mismatch' }, 'kho.example.com'),
+    /kho\.example\.com.*Redirect URLs/
+  );
+  assert.match(
+    classifySupabaseAuthError({ code: 'popup-closed-by-user' }),
+    /đóng cửa sổ/
+  );
+});
+
+test('DB error classifiers distinguish schema-missing, rate-limit/paused, and RLS errors', () => {
+  assert.equal(isSupabaseSchemaMissingError({ code: '42P01' }), true);
+  assert.equal(isSupabaseSchemaMissingError({ code: 'PGRST205', message: 'Could not find the table' }), true);
+  assert.match(formatSupabaseDbError({ code: 'PGRST205' }), /supabase\/schema\.sql/);
+
+  assert.equal(isSupabaseRateLimitOrQuotaError({ status: 429 }), true);
+  assert.equal(isSupabaseRateLimitOrQuotaError({ message: 'Project is paused' }), true);
+  assert.match(formatSupabaseDbError({ status: 429 }), /Supabase/);
+
+  assert.equal(isSupabasePermissionError({ code: '42501', message: 'new row violates row-level security' }), true);
+  assert.match(formatSupabaseDbError({ code: '42501' }), /RLS/);
+});
+
+test('hasOAuthCallbackParams detects PKCE code, implicit tokens, and OAuth errors', () => {
+  assert.equal(hasOAuthCallbackParams('?code=abc123', ''), true);
+  assert.equal(hasOAuthCallbackParams('?error=access_denied', ''), true);
+  assert.equal(hasOAuthCallbackParams('', '#access_token=xyz&token_type=bearer'), true);
+  assert.equal(hasOAuthCallbackParams('?tab=dashboard', '#section'), false);
+});

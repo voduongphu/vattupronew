@@ -1,0 +1,12 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/auth/:action",
+      "destination": "/api/handler?__route=auth/:action"
+    },
+    {
+      "source": "/api/sync/:action",
+      "destination": "/api/handler?__route=sync/:action"
+    }
+  ]
+}

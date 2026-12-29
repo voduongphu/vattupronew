@@ -1,0 +1,264 @@
+export interface NormalizedSupabaseConfig {
+  url: string;
+  anonKey: string;
+  configured: boolean;
+  reason?: string;
+}
+
+export interface CloudAuthUser {
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+  emailVerified: boolean;
+  avatarUrl?: string | null;
+  provider?: string | null;
+}
+
+export interface RawSupabaseUserLike {
+  id?: string | null;
+  email?: string | null;
+  email_confirmed_at?: string | null;
+  confirmed_at?: string | null;
+  app_metadata?: {
+    provider?: string | null;
+    providers?: string[] | null;
+  } | null;
+  user_metadata?: {
+    full_name?: string | null;
+    name?: string | null;
+    email?: string | null;
+    email_verified?: boolean | null;
+    avatar_url?: string | null;
+    picture?: string | null;
+  } | null;
+}
+
+export interface SupabaseOAuthPopupMessage {
+  type: 'vtp:supabase-oauth-complete' | 'vtp:supabase-oauth-error';
+  error?: string;
+  email?: string | null;
+}
+
+const PLACEHOLDER_PATTERN = /your[_-]?project|your[_-]?supabase|my[_-]?supabase|replace[_-]?me|example\.supabase\.co/i;
+
+export function normalizeSupabaseConfig(
+  rawUrl?: string | null,
+  rawAnonKey?: string | null
+): NormalizedSupabaseConfig {
+  const url = String(rawUrl || '').trim().replace(/\/+$/, '');
+  const anonKey = String(rawAnonKey || '').trim();
+
+  if (!url || !anonKey) {
+    return {
+      url: '',
+      anonKey: '',
+      configured: false,
+      reason:
+        'Chưa cấu hình biến môi trường VITE_SUPABASE_URL và VITE_SUPABASE_ANON_KEY cho Supabase Auth & Cloud Sync.'
+    };
+  }
+
+  if (PLACEHOLDER_PATTERN.test(url) || PLACEHOLDER_PATTERN.test(anonKey)) {
+    return {
+      url: '',
+      anonKey: '',
+      configured: false,
+      reason:
+        'Biến môi trường VITE_SUPABASE_URL hoặc VITE_SUPABASE_ANON_KEY vẫn đang chứa giá trị mẫu. Vui lòng cập nhật thông tin dự án Supabase thật.'
+    };
+  }
+
+  try {
+    const parsed = new URL(url);
+    const isHttps = parsed.protocol === 'https:';
+    const isLocalHttp =
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+    if (!isHttps && !isLocalHttp) {
+      return {
+        url: '',
+        anonKey: '',
+        configured: false,
+        reason: 'VITE_SUPABASE_URL phải bắt đầu bằng https:// (hoặc http://localhost khi chạy nội bộ).'
+      };
+    }
+  } catch {
+    return {
+      url: '',
+      anonKey: '',
+      configured: false,
+      reason: 'VITE_SUPABASE_URL không đúng định dạng URL hợp lệ.'
+    };
+  }
+
+  return {
+    url,
+    anonKey,
+    configured: true
+  };
+}
+
+export function mapSupabaseUser(raw: RawSupabaseUserLike | null | undefined): CloudAuthUser | null {
+  if (!raw || !raw.id) return null;
+  const email = (raw.email || raw.user_metadata?.email || '').trim() || null;
+  const displayName =
+    (raw.user_metadata?.full_name || raw.user_metadata?.name || '').trim() || null;
+  const provider =
+    raw.app_metadata?.provider ||
+    (Array.isArray(raw.app_metadata?.providers) ? raw.app_metadata?.providers[0] : null) ||
+    null;
+
+  // Google OAuth users authenticated by Supabase Auth have verified emails
+  const emailVerified = Boolean(
+    email &&
+      (raw.email_confirmed_at ||
+        raw.confirmed_at ||
+        raw.user_metadata?.email_verified === true ||
+        provider === 'google')
+  );
+
+  return {
+    uid: String(raw.id),
+    email,
+    displayName,
+    emailVerified,
+    avatarUrl: raw.user_metadata?.avatar_url || raw.user_metadata?.picture || null,
+    provider
+  };
+}
+
+export function buildOAuthRedirectUrl(origin: string, pathname = '/'): string {
+  const cleanOrigin = String(origin || '').trim().replace(/\/+$/, '');
+  const cleanPath = String(pathname || '/').trim() || '/';
+  const normalizedPath = cleanPath.startsWith('/') ? cleanPath : `/${cleanPath}`;
+  if (!cleanOrigin) return normalizedPath;
+  return `${cleanOrigin}${normalizedPath}`;
+}
+
+export function isSameOriginOAuthMessage(
+  eventOrigin: string,
+  currentOrigin: string,
+  payload: unknown
+): payload is SupabaseOAuthPopupMessage {
+  if (!eventOrigin || !currentOrigin || eventOrigin !== currentOrigin) {
+    return false;
+  }
+  if (!payload || typeof payload !== 'object') {
+    return false;
+  }
+  const msg = payload as Record<string, unknown>;
+  return (
+    msg.type === 'vtp:supabase-oauth-complete' ||
+    msg.type === 'vtp:supabase-oauth-error'
+  );
+}
+
+export function classifySupabaseAuthError(err: unknown, currentHost = 'tên miền hiện tại'): string {
+  const code = String((err as any)?.code || (err as any)?.error_code || '').toLowerCase();
+  const rawMessage = String(
+    (err as any)?.error_description ||
+      (err as any)?.message ||
+      (typeof err === 'string' ? err : '')
+  );
+  const lower = `${code} ${rawMessage}`.toLowerCase();
+
+  if (lower.includes('vite_supabase_url') || lower.includes('supabase_not_configured')) {
+    return 'Chưa cấu hình kết nối Supabase (VITE_SUPABASE_URL và VITE_SUPABASE_ANON_KEY). Vui lòng thiết lập biến môi trường để sử dụng đăng nhập Google qua Supabase Auth.';
+  }
+  if (lower.includes('popup-closed-by-user') || lower.includes('popup_closed')) {
+    return 'Bạn đã đóng cửa sổ chọn tài khoản Google trước khi hoàn tất đăng nhập.';
+  }
+  if (lower.includes('popup-blocked') || lower.includes('popup_blocked')) {
+    return 'Trình duyệt đã chặn cửa sổ bật lên (Popup). Vui lòng cho phép Popup cho trang web này và thử đăng nhập lại.';
+  }
+  if (lower.includes('provider is not enabled') || lower.includes('unsupported provider')) {
+    return 'Nhà cung cấp Google OAuth chưa được bật trong Supabase Authentication -> Providers -> Google.';
+  }
+  if (lower.includes('redirect_uri') || lower.includes('redirect url') || lower.includes('not allowed')) {
+    return `Tên miền "${currentHost}" chưa được thêm vào Redirect URLs trong Supabase Authentication -> URL Configuration.`;
+  }
+  if (lower.includes('rate limit') || lower.includes('429') || lower.includes('too many requests')) {
+    return 'Supabase Auth đang tạm giới hạn tần suất yêu cầu. Vui lòng thử lại sau ít phút.';
+  }
+  if (
+    lower.includes('failed to fetch') ||
+    lower.includes('network') ||
+    lower.includes('load failed') ||
+    lower.includes('timeout')
+  ) {
+    return 'Kết nối mạng bị gián đoạn khi xác thực với Google qua Supabase Auth. Vui lòng kiểm tra Internet và thử lại.';
+  }
+  return rawMessage
+    ? `Không thể đăng nhập bằng Google qua Supabase Auth: ${rawMessage}`
+    : 'Không thể đăng nhập bằng tài khoản Google qua Supabase Auth. Vui lòng kiểm tra kết nối mạng và thử lại.';
+}
+
+export function isSupabaseSchemaMissingError(err: unknown): boolean {
+  const code = String((err as any)?.code || '').toUpperCase();
+  const msg = String((err as any)?.message || err || '').toLowerCase();
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    code === 'PGRST202' ||
+    msg.includes('could not find the table') ||
+    msg.includes('relation "public.vtp_') ||
+    msg.includes('schema cache')
+  );
+}
+
+export function isSupabaseRateLimitOrQuotaError(err: unknown): boolean {
+  const status = Number((err as any)?.status || (err as any)?.statusCode || 0);
+  const code = String((err as any)?.code || '').toLowerCase();
+  const msg = String((err as any)?.message || err || '').toLowerCase();
+  return (
+    status === 429 ||
+    status === 402 ||
+    code === 'over_request_rate_limit' ||
+    msg.includes('quota exceeded') ||
+    msg.includes('rate limit') ||
+    msg.includes('too many requests') ||
+    msg.includes('project is paused') ||
+    msg.includes('database is paused')
+  );
+}
+
+export function isSupabasePermissionError(err: unknown): boolean {
+  const status = Number((err as any)?.status || (err as any)?.statusCode || 0);
+  const code = String((err as any)?.code || '').toUpperCase();
+  const msg = String((err as any)?.message || err || '').toLowerCase();
+  return (
+    status === 401 ||
+    status === 403 ||
+    code === '42501' ||
+    code === 'PGRST301' ||
+    msg.includes('row-level security') ||
+    msg.includes('permission denied') ||
+    msg.includes('jwt expired')
+  );
+}
+
+export function formatSupabaseDbError(err: unknown): string {
+  if (isSupabaseSchemaMissingError(err)) {
+    return 'Chưa khởi tạo bảng dữ liệu trên Supabase. Vui lòng chạy file supabase/schema.sql trong Supabase SQL Editor rồi thử đồng bộ lại.';
+  }
+  if (isSupabaseRateLimitOrQuotaError(err)) {
+    return 'Dự án Supabase đang tạm dừng (paused) hoặc vượt giới hạn tần suất yêu cầu. Vui lòng kiểm tra Supabase Dashboard rồi thử đồng bộ lại.';
+  }
+  if (isSupabasePermissionError(err)) {
+    return 'Phiên Supabase Auth hết hạn hoặc bị chặn bởi chính sách bảo mật (RLS). Vui lòng đăng nhập lại bằng Google.';
+  }
+  const msg = String((err as any)?.message || (typeof err === 'string' ? err : '')).trim();
+  return msg || 'Kết nối Supabase Cloud đang tạm gián đoạn. Vui lòng thử lại sau giây lát.';
+}
+
+export function hasOAuthCallbackParams(search: string, hash: string): boolean {
+  const s = String(search || '');
+  const h = String(hash || '');
+  return (
+    /[?&]code=/.test(s) ||
+    /[?&]error=/.test(s) ||
+    /[#&]access_token=/.test(h) ||
+    /[#&]refresh_token=/.test(h) ||
+    /[#&]error=/.test(h)
+  );
+}
