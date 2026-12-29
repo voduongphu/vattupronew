@@ -1617,16 +1617,87 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
   res.end(JSON.stringify(payload));
 }
 
+function isSecretSupabaseKey(key) {
+  const clean = String(key || '').trim();
+  if (!clean) return false;
+  if (clean.toLowerCase().startsWith('sb_secret_')) return true;
+  const parts = clean.split('.');
+  if (parts.length === 3) {
+    try {
+      const decoded = Buffer.from(parts[1], 'base64url').toString('utf8');
+      if (/"role"\s*:\s*"service_role"/i.test(decoded)) return true;
+    } catch {
+      // ignore non-JWT keys
+    }
+  }
+  return false;
+}
+
+function extractPublicSupabaseRuntimeConfigFromEnv(env) {
+  const source = env || {};
+  let url = String(
+    source.VITE_SUPABASE_URL ||
+      source.NEXT_PUBLIC_SUPABASE_URL ||
+      source.SUPABASE_URL ||
+      ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  const anonKey = String(
+    source.VITE_SUPABASE_ANON_KEY ||
+      source.VITE_SUPABASE_PUBLISHABLE_KEY ||
+      source.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+      source.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+      source.SUPABASE_ANON_KEY ||
+      source.SUPABASE_PUBLISHABLE_KEY ||
+      ''
+  ).trim();
+
+  const placeholderRe =
+    /your[_-]?project|your[_-]?supabase|my[_-]?supabase|replace[_-]?me|example\.supabase\.co/i;
+  if (!url || !anonKey || placeholderRe.test(url) || placeholderRe.test(anonKey)) {
+    return { supabaseUrl: '', supabaseAnonKey: '' };
+  }
+  if (/^[a-z0-9]{12,32}$/i.test(url)) {
+    url = `https://${url.toLowerCase()}.supabase.co`;
+  } else if (/^[a-z0-9-]+\.supabase\.co$/i.test(url)) {
+    url = `https://${url.toLowerCase()}`;
+  }
+  try {
+    const parsed = new URL(url);
+    const okProto =
+      parsed.protocol === 'https:' ||
+      (parsed.protocol === 'http:' &&
+        (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1'));
+    if (!okProto || isSecretSupabaseKey(anonKey)) {
+      return { supabaseUrl: '', supabaseAnonKey: '' };
+    }
+  } catch {
+    return { supabaseUrl: '', supabaseAnonKey: '' };
+  }
+  return { supabaseUrl: url, supabaseAnonKey: anonKey };
+}
+
 export default async function handler(req, res) {
   try {
-    await ensureInitialized();
-
     const urlObj = new URL(req.url || '/', 'http://localhost');
     const rewrittenRoute = urlObj.searchParams.get('__route');
     const route = rewrittenRoute
       ? `/api/${rewrittenRoute.replace(/^\/+/, '')}`
       : urlObj.pathname;
     const method = (req.method || 'GET').toUpperCase();
+
+    if (route === '/api/health' && method === 'GET') {
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    if (route === '/api/public-config' && method === 'GET') {
+      sendJson(res, 200, extractPublicSupabaseRuntimeConfigFromEnv(process.env));
+      return;
+    }
+
+    await ensureInitialized();
 
     const syncHeaders = {};
 

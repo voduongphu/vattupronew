@@ -2526,8 +2526,11 @@ export const SupabaseSyncService = {
     }
 
     try {
+      const validUser = await ensureValidSupabaseSession(Math.min(timeoutMs, 8000));
+      const activeUser = validUser && validUser.email ? validUser : fbUser;
+
       const ws = await withAsyncTimeout(
-        ensureWorkspaceReady(fbUser, { bypassPaused: true }),
+        ensureWorkspaceReady(activeUser, { bypassPaused: true }),
         timeoutMs,
         'Supabase Cloud phản hồi quá chậm khi xác thực tài khoản Google.'
       );
@@ -2705,7 +2708,7 @@ export const SupabaseSyncService = {
         const msg = notifyCloudQuotaExceeded(300_000, err);
         return { handled: true, success: false, message: msg };
       }
-      if (isSupabaseSchemaMissingError(err)) {
+      if (isSupabaseSchemaMissingError(err) || isSupabasePermissionError(err)) {
         return { handled: true, success: false, message: formatSupabaseDbError(err) };
       }
       console.warn('Supabase loginWithGoogleIdentityOnCloud error:', err);

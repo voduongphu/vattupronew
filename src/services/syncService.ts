@@ -3573,6 +3573,7 @@ export const SyncService = {
           return {
             success: false,
             message:
+              cloudRes.message ||
               'Không thể xác minh trạng thái đăng nhập trên Supabase Cloud do mạng chậm hoặc gián đoạn. Vui lòng thử lại sau giây lát.'
           };
         }
@@ -3948,6 +3949,7 @@ export const SyncService = {
         return {
           success: false,
           message:
+            cloudRes.message ||
             'Không thể xác minh trạng thái đăng nhập trên Supabase Cloud do mạng chậm hoặc gián đoạn. Vui lòng thử lại sau giây lát.'
         };
       }

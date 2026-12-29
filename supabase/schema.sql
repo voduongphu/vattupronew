@@ -265,6 +265,27 @@ AS $$
 $$;
 
 -- ============================================================================
+-- Explicit Privileges for authenticated Role (idempotent)
+-- ============================================================================
+GRANT USAGE ON SCHEMA public TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+  public.vtp_workspaces,
+  public.vtp_workspace_members,
+  public.vtp_domain_chunks,
+  public.vtp_receipts,
+  public.vtp_receipt_item_chunks,
+  public.vtp_sessions,
+  public.vtp_osd_attachments,
+  public.vtp_mgmer_overrides,
+  public.vtp_user_preferences,
+  public.vtp_login_history
+TO authenticated;
+GRANT EXECUTE ON FUNCTION public.vtp_commit_manifest(
+  TEXT, BIGINT, TEXT, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, BOOLEAN, BOOLEAN
+) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.vtp_is_admin() TO authenticated;
+
+-- ============================================================================
 -- Row Level Security (RLS)
 -- ============================================================================
 ALTER TABLE public.vtp_workspaces ENABLE ROW LEVEL SECURITY;
