@@ -305,7 +305,7 @@ export const LoginScreen: React.FC = () => {
                 </div>
               )}
 
-              {/* Thông báo khi Cloud Firestore đang tạm gián đoạn */}
+              {/* Thông báo khi Supabase Cloud đang tạm gián đoạn */}
               {isCloudNoticeVisible && (
                 <div className="p-3.5 bg-amber-950/75 border border-amber-700/80 rounded-2xl text-amber-100 text-xs">
                   <div className="flex items-start gap-2.5">

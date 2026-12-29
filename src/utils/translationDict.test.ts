@@ -136,11 +136,11 @@ test('arbitrary user-entered Vietnamese text is NOT matched by system dictionary
   }
 });
 
-test('local account login UI has been completely removed from LoginScreen, LoginModal, and firestoreSync', () => {
+test('local account login UI has been completely removed from LoginScreen, LoginModal, and supabaseSync', () => {
   const files = [
     'src/components/auth/LoginScreen.tsx',
     'src/components/auth/LoginModal.tsx',
-    'src/services/firestoreSync.ts'
+    'src/services/supabaseSync.ts'
   ];
   const forbiddenPatterns = [
     /Tài khoản cục bộ/i,

@@ -189,13 +189,13 @@ export const UserManager: React.FC = () => {
       setIsAddModalOpen(false);
       showNotify(
         'success',
-        `Đã tạo tài khoản Google "${cleanEmail}" (${cleanFullName}). Đang đồng bộ lên Cloud Firestore...`
+        `Đã tạo tài khoản Google "${cleanEmail}" (${cleanFullName}). Đang đồng bộ lên Supabase Cloud...`
       );
 
-      // Đẩy đồng bộ tức thì lên Cloud Firestore & máy chủ nội bộ
+      // Đẩy đồng bộ tức thì lên Supabase Cloud & máy chủ nội bộ
       void SyncService.syncUsersToCloudImmediately().then((res) => {
         if (res.success) {
-          showNotify('success', `Đã cấp quyền và đồng bộ tài khoản "${cleanEmail}" lên Cloud Firestore thành công!`);
+          showNotify('success', `Đã cấp quyền và đồng bộ tài khoản "${cleanEmail}" lên Supabase Cloud thành công!`);
         } else {
           showNotify('error', `Tài khoản đã lưu tại máy. ${res.message}`);
         }
@@ -261,7 +261,7 @@ export const UserManager: React.FC = () => {
     showNotify('success', `Đã cập nhật phân quyền cho "${cleanFullName}". Đang đồng bộ Cloud...`);
     void SyncService.syncUsersToCloudImmediately().then((res) => {
       if (res.success) {
-        showNotify('success', `Đã đồng bộ cập nhật tài khoản "${cleanEmail}" lên Cloud Firestore thành công!`);
+        showNotify('success', `Đã đồng bộ cập nhật tài khoản "${cleanEmail}" lên Supabase Cloud thành công!`);
       }
     });
   };
@@ -300,7 +300,7 @@ export const UserManager: React.FC = () => {
       );
       void SyncService.syncUsersToCloudImmediately().then((res) => {
         if (res.success) {
-          showNotify('success', 'Đã xóa và cập nhật đồng bộ lên Cloud Firestore thành công.');
+          showNotify('success', 'Đã xóa và cập nhật đồng bộ lên Supabase Cloud thành công.');
         }
       });
     } else {
@@ -447,7 +447,7 @@ export const UserManager: React.FC = () => {
           <div className="flex items-center gap-2.5">
             <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0 animate-pulse" />
             <span>
-              Trạng thái Cloud Firestore: <strong>Đã kết nối ({cloudState.cloudEmail || BOOTSTRAPPED_ADMIN_EMAIL})</strong>. Mọi tài khoản tạo mới hoặc cập nhật phân quyền sẽ tự động đồng bộ tức thì sang tất cả thiết bị khác.
+              Trạng thái Supabase Cloud: <strong>Đã kết nối ({cloudState.cloudEmail || BOOTSTRAPPED_ADMIN_EMAIL})</strong>. Mọi tài khoản tạo mới hoặc cập nhật phân quyền sẽ tự động đồng bộ tức thì sang tất cả thiết bị khác.
             </span>
           </div>
           <span className="text-[11px] font-semibold text-emerald-700 uppercase tracking-wider shrink-0 hidden sm:inline">
@@ -469,11 +469,11 @@ export const UserManager: React.FC = () => {
               }`}
             />
             <span>
-              Trạng thái Cloud Firestore:{' '}
+              Trạng thái Supabase Cloud:{' '}
               <strong>
                 {cloudState.quotaExceeded
-                  ? 'Hết hạn mức Cloud Firestore trong ngày'
-                  : 'Lỗi kết nối Cloud Firestore'}
+                  ? 'Hết hạn mức Supabase Cloud trong ngày'
+                  : 'Lỗi kết nối Supabase Cloud'}
               </strong>
               {' — '}
               {cloudState.errorMessage}
@@ -491,7 +491,7 @@ export const UserManager: React.FC = () => {
         <div className="flex items-center gap-2.5 px-4 py-2.5 rounded-2xl bg-blue-50/80 border border-blue-200 text-xs text-blue-950 shadow-xs">
           <span className="w-2.5 h-2.5 rounded-full bg-blue-500 shrink-0 animate-pulse" />
           <span>
-            Hệ thống tự động kích hoạt kết nối Google Cloud Firestore. Dữ liệu tài khoản và kho bãi được bảo toàn tại thiết bị. Sử dụng nút &ldquo;Đồng Bộ Cloud&rdquo; trên thanh tiêu đề để đồng bộ phần thay đổi.
+            Hệ thống tự động kích hoạt kết nối Supabase Cloud. Dữ liệu tài khoản và kho bãi được bảo toàn tại thiết bị. Sử dụng nút &ldquo;Đồng Bộ Cloud&rdquo; trên thanh tiêu đề để đồng bộ phần thay đổi.
           </span>
         </div>
       )}

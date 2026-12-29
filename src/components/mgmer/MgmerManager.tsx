@@ -23,7 +23,7 @@ import { ModalGuard, ModalCloseButton } from '../../context/ModalContext';
 import { PaginationBar } from '../common/PaginationBar';
 import { SmoothInput } from '../common/SmoothInput';
 import { StorageService } from '../../services/storage';
-import { FirestoreSyncService } from '../../services/firestoreSync';
+import { SupabaseSyncService } from '../../services/supabaseSync';
 import { formatVoucherDateVi } from '../../services/excelService';
 import { OutboundReceipt, Warehouse } from '../../types/inventory';
 import {
@@ -104,8 +104,8 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
   // Pull & watch admin-edited MGMER overrides from Cloud Firestore when connected
   useEffect(() => {
     if (cloudState.status !== 'connected') return;
-    void FirestoreSyncService.pullMgmerOverridesFromCloud();
-    const unsub = FirestoreSyncService.watchMgmerOverrides();
+    void SupabaseSyncService.pullMgmerOverridesFromCloud();
+    const unsub = SupabaseSyncService.watchMgmerOverrides();
     return () => {
       unsub();
     };
@@ -294,7 +294,7 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
     if (!isAdmin) return;
     const saved = StorageService.saveMgmerOverride(override);
     setMgmerOverrides(StorageService.getMgmerOverrides());
-    const cloudRes = await FirestoreSyncService.pushMgmerOverrideToCloud(saved);
+    const cloudRes = await SupabaseSyncService.pushMgmerOverrideToCloud(saved);
     if (cloudRes.synced) {
       showToast(`Đã lưu và đồng bộ Cloud phiếu MGMER ${saved.mgmerCode}.`, 'success');
     } else {
@@ -310,7 +310,7 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
     const editorName = currentUser?.fullName || currentUser?.username || 'Admin';
     const tombstone = StorageService.deleteMgmerOverride(pycGroupKey, editorName);
     setMgmerOverrides(StorageService.getMgmerOverrides());
-    const cloudRes = await FirestoreSyncService.pushMgmerOverrideToCloud(tombstone);
+    const cloudRes = await SupabaseSyncService.pushMgmerOverrideToCloud(tombstone);
     if (cloudRes.synced) {
       showToast('Đã khôi phục phiếu MGMER về dữ liệu gốc và đồng bộ Cloud.', 'success');
     } else {

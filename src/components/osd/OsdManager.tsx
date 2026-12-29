@@ -10,7 +10,7 @@ import {
   Warehouse 
 } from '../../types/inventory';
 import { StorageService } from '../../services/storage';
-import { FirestoreSyncService } from '../../services/firestoreSync';
+import { SupabaseSyncService } from '../../services/supabaseSync';
 import { SyncService } from '../../services/syncService';
 import { exportToExcel, formatExcelDate, formatVoucherDateVi } from '../../services/excelService';
 import {
@@ -135,7 +135,7 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
     }
     setLoadingPdfId(osdId);
     try {
-      const fullDataUrl = await FirestoreSyncService.getOsdPdfAttachment(osdId);
+      const fullDataUrl = await SupabaseSyncService.getOsdPdfAttachment(osdId);
       if (fullDataUrl && fullDataUrl.length > 50) {
         setPdfPreviewModal({ ...pdf, dataUrl: fullDataUrl });
       } else {
@@ -226,8 +226,8 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
     // 2. Lắng nghe thay đổi StorageService cục bộ
     const unsubStorage = StorageService.subscribe(loadData);
 
-    // 3. Lắng nghe trạng thái đám mây Cloud Firestore
-    const unsubCloud = FirestoreSyncService.subscribeState(() => {
+    // 3. Lắng nghe trạng thái đám mây Supabase Cloud
+    const unsubCloud = SupabaseSyncService.subscribeState(() => {
       loadData();
     });
 
@@ -265,7 +265,7 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
       }
     });
 
-    // 6. Trình nghe đồng bộ hai chiều thời gian thực cho dữ liệu OSD (WebSocket + BroadcastChannel + Cloud Firestore)
+    // 6. Trình nghe đồng bộ hai chiều thời gian thực cho dữ liệu OSD (WebSocket + BroadcastChannel + Supabase Cloud)
     const unsubOsdRealtime = SyncService.subscribeOsd((newList) => {
       if (Array.isArray(newList)) {
         setOsdList(newList);
@@ -273,7 +273,7 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
     });
 
     // 7. Khi chưa kết nối Cloud realtime (chế độ server nội bộ) và đang online, chủ động kéo OSD mới nhất 1 lần khi mở trang
-    if (!FirestoreSyncService.isCloudConnected() && !FirestoreSyncService.hasAuthenticatedCloudUser() && wasOnline) {
+    if (!SupabaseSyncService.isCloudConnected() && !SupabaseSyncService.hasAuthenticatedCloudUser() && wasOnline) {
       void SyncService.syncNow().then((res) => {
         loadData();
         if (res.success) {
@@ -748,7 +748,7 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
 
       StorageService.updateOsdReceipt(editingOsd.id, updatedOsd);
       if (formPdf?.dataUrl && formPdf.dataUrl.length > 50) {
-        void FirestoreSyncService.pushSingleOsdAttachment(editingOsd.id, formPdf).catch(() => {});
+        void SupabaseSyncService.pushSingleOsdAttachment(editingOsd.id, formPdf).catch(() => {});
       }
       if (!SyncService.isOnline()) {
         showToast(`Đã cập nhật OSD "${trimmedCode}" (Lưu cục bộ an toàn, sẽ tự đồng bộ khi có Internet)`, 'success');
@@ -790,7 +790,7 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
 
       StorageService.addOsdReceipt(newOsd);
       if (formPdf?.dataUrl && formPdf.dataUrl.length > 50) {
-        void FirestoreSyncService.pushSingleOsdAttachment(newOsd.id, formPdf).catch(() => {});
+        void SupabaseSyncService.pushSingleOsdAttachment(newOsd.id, formPdf).catch(() => {});
       }
       if (!SyncService.isOnline()) {
         showToast(`Đã lập biên bản OSD "${trimmedCode}" (Lưu cục bộ an toàn, sẽ tự đồng bộ khi có Internet)`, 'success');
@@ -956,7 +956,7 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
           <div>
             <div className="font-bold text-sm text-amber-900">
               {warehouses.length === 0
-                ? 'Chưa tải được dữ liệu kho từ Cloud Firestore'
+                ? 'Chưa tải được dữ liệu kho từ Supabase Cloud'
                 : 'Tài khoản chưa được phân quyền thao tác kho nào'}
             </div>
             <p className="mt-1 text-amber-800 leading-relaxed">

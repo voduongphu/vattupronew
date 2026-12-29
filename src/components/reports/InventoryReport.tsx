@@ -330,7 +330,7 @@ export const InventoryReport: React.FC = () => {
           <div>
             <div className="font-bold text-sm text-amber-900">
               {warehouses.length === 0
-                ? 'Chưa tải được dữ liệu kho từ Cloud Firestore'
+                ? 'Chưa tải được dữ liệu kho từ Supabase Cloud'
                 : 'Tài khoản chưa được phân quyền thao tác kho nào'}
             </div>
             <p className="mt-1 text-amber-800 leading-relaxed">

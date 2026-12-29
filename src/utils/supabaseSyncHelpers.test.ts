@@ -29,6 +29,14 @@ test('normalizeSupabaseConfig validates real URLs and rejects empty or placehold
 
   const localValid = normalizeSupabaseConfig('http://localhost:54321', 'local-anon-key');
   assert.equal(localValid.configured, true);
+
+  const refValid = normalizeSupabaseConfig('rdtdllpyqtfyfrunvevj', 'sb_publishable_example_key');
+  assert.equal(refValid.configured, true);
+  assert.equal(refValid.url, 'https://rdtdllpyqtfyfrunvevj.supabase.co');
+
+  const hostValid = normalizeSupabaseConfig('rdtdllpyqtfyfrunvevj.supabase.co/', 'sb_publishable_example_key');
+  assert.equal(hostValid.configured, true);
+  assert.equal(hostValid.url, 'https://rdtdllpyqtfyfrunvevj.supabase.co');
 });
 
 test('mapSupabaseUser maps Google OAuth user metadata into normalized CloudAuthUser', () => {

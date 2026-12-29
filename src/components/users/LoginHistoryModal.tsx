@@ -423,7 +423,7 @@ export const LoginHistoryModal: React.FC<LoginHistoryModalProps> = ({
                   {loading && entries.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="px-6 py-12 text-center text-slate-500">
-                        Đang tải lịch sử đăng nhập từ Cloud Firestore...
+                        Đang tải lịch sử đăng nhập từ Supabase Cloud...
                       </td>
                     </tr>
                   ) : pagedEntries.length === 0 ? (

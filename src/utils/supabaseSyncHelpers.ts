@@ -45,7 +45,7 @@ export function normalizeSupabaseConfig(
   rawUrl?: string | null,
   rawAnonKey?: string | null
 ): NormalizedSupabaseConfig {
-  const url = String(rawUrl || '').trim().replace(/\/+$/, '');
+  let url = String(rawUrl || '').trim().replace(/\/+$/, '');
   const anonKey = String(rawAnonKey || '').trim();
 
   if (!url || !anonKey) {
@@ -66,6 +66,13 @@ export function normalizeSupabaseConfig(
       reason:
         'Biến môi trường VITE_SUPABASE_URL hoặc VITE_SUPABASE_ANON_KEY vẫn đang chứa giá trị mẫu. Vui lòng cập nhật thông tin dự án Supabase thật.'
     };
+  }
+
+  // Hỗ trợ tự động chuẩn hóa nếu người dùng chỉ nhập Project Ref (vd: "abcdefghijklmnopqrst") hoặc thiếu "https://"
+  if (/^[a-z0-9]{12,32}$/i.test(url)) {
+    url = `https://${url.toLowerCase()}.supabase.co`;
+  } else if (/^[a-z0-9-]+\.supabase\.co$/i.test(url)) {
+    url = `https://${url.toLowerCase()}`;
   }
 
   try {

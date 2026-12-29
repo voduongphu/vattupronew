@@ -19,8 +19,8 @@ const TRANSLATIONS = {
     syncingTooltipPrefix: 'Đang đồng bộ dữ liệu Cloud',
     syncDownloadShort: 'Tải về',
     syncUploadShort: 'Tải lên',
-    cloudPausedSparkShort: 'Cloud tạm dừng (Spark)',
-    cloudPausedSparkPrefix: 'Cloud Firestore tạm dừng (Gói Spark):',
+    cloudPausedSparkShort: 'Supabase tạm dừng',
+    cloudPausedSparkPrefix: 'Supabase Cloud tạm dừng:',
     cloudPausedShort: 'Cloud tạm dừng',
     cloudManualPausedShort: 'Tạm dừng Sync',
     cloudPausedPrefix: 'Tạm dừng kết nối Cloud:',
@@ -30,12 +30,12 @@ const TRANSLATIONS = {
     cloudPausedReconnectTooltip: 'Kết nối Cloud đang tạm dừng. Bấm nút Đồng Bộ Cloud để chủ động kết nối lại.',
     cloudManualPausedTooltip:
       'Đồng bộ Cloud đang TẠM DỪNG (dữ liệu thay đổi vẫn được lưu tại máy) — Bấm để BẬT LẠI tự động đồng bộ & đồng bộ ngay',
-    cloudErrorPrefix: 'Lỗi Cloud Firestore:',
-    cloudQuotaExceeded: 'Hết hạn mức Cloud Firestore trong ngày',
-    cloudQuotaExceededShort: 'Hết hạn mức Cloud',
+    cloudErrorPrefix: 'Lỗi Supabase Cloud:',
+    cloudQuotaExceeded: 'Supabase Cloud tạm vượt giới hạn yêu cầu',
+    cloudQuotaExceededShort: 'Giới hạn Cloud',
     cloudSyncedTooltip:
       'Tự động đồng bộ Cloud đang BẬT — Bấm để TẠM DỪNG đồng bộ (kiểm soát lưu lượng & số lượt trong ngày)',
-    cloudConnectTooltip: 'Bấm để kết nối & chỉ đồng bộ phần dữ liệu thay đổi với Cloud Firestore (tiết kiệm hạn mức đọc)',
+    cloudConnectTooltip: 'Bấm để kết nối & chỉ đồng bộ phần dữ liệu thay đổi với Supabase Cloud',
     switchGoogleAccount: 'Đổi tài khoản Google khác',
     requestLogoutOther: 'Yêu cầu đăng xuất trên thiết bị kia',
     sendingRequest: 'Đang gửi yêu cầu...',
@@ -96,16 +96,16 @@ const TRANSLATIONS = {
     redirectingToGoogle: 'Đang chuyển hướng sang trang đăng nhập Google...',
     currentGoogleAccount: 'Tài khoản hiện tại',
     continueWithAccount: 'Tiếp tục với',
-    googleAuthHeaderBadge: 'Xác thực đồng bộ bằng Google Cloud',
+    googleAuthHeaderBadge: 'Xác thực Google qua Supabase Auth',
     googleAuthTitle: 'Đăng Nhập Bằng Google',
-    googleAuthDesc: 'Đăng nhập trực tiếp bằng tài khoản Google (Gmail) để vào hệ thống và tự động đồng bộ dữ liệu thời gian thực giữa Máy tính và Điện thoại.',
+    googleAuthDesc: 'Đăng nhập trực tiếp bằng tài khoản Google (Gmail) qua Supabase Auth để vào hệ thống và tự động đồng bộ dữ liệu thời gian thực giữa Máy tính và Điện thoại.',
     singleDeviceNotice: 'Mỗi tài khoản Google chỉ hoạt động trên 1 thiết bị tại một thời điểm để bảo vệ toàn vẹn tồn kho.',
     adminDefaultNotice: 'Tài khoản voduongphu@gmail.com được phân quyền mặc định là Quản trị viên chính (Admin).',
     staffNotice: 'Chỉ những tài khoản Google mail được Quản trị viên (Admin) khai báo và phân quyền trong mục "Người Sử Dụng" mới được phép đăng nhập vào hệ thống.',
     heroTitle: 'Hệ Thống Quản Lý Nhập Xuất Tồn Vật Tư',
     heroSubtitle: 'Giải pháp quản trị kho vật tư thiết bị dự án công trình chuyên sâu theo Packing List, Shipment, Package No., Kiện hàng, Nhà sản xuất & Nhà cung cấp.',
     heroSubbrand: 'Quản trị kho vận thiết bị dự án',
-    heroFeatureRealtime: 'Đồng Bộ Google Cloud Thời Gian Thực',
+    heroFeatureRealtime: 'Đồng Bộ Supabase Cloud Thời Gian Thực',
     heroFeatureRealtimeDesc: 'Đăng nhập 1 chạm bằng Google, tự động cộng gộp dữ liệu mọi thiết bị',
     heroFeatureExcel: 'Nhập Xuất & Import File Excel Lớn',
     heroFeatureExcelDesc: 'Xử lý mượt mà trên 100.000 dòng dữ liệu vật tư',
@@ -131,9 +131,9 @@ const TRANSLATIONS = {
     sessionReplacedSecurityHint:
       'Nếu không phải bạn vừa đăng nhập trên thiết bị mới, vui lòng đăng nhập lại bằng tài khoản Google và kiểm tra bảo mật tài khoản của bạn.',
     acknowledgeReturnGoogle: 'Đã hiểu & Quay lại đăng nhập Google',
-    cloudNoticeTitle: 'Thông báo kết nối Cloud Firestore',
+    cloudNoticeTitle: 'Thông báo kết nối Supabase Cloud',
     cloudNoticeDefaultDesc:
-      'Kết nối Cloud Firestore đang tạm gián đoạn. Vui lòng thử đăng nhập lại hoặc kiểm tra kết nối mạng.',
+      'Kết nối Supabase Cloud đang tạm gián đoạn. Vui lòng thử đăng nhập lại hoặc kiểm tra kết nối mạng.',
 
     // ESC Confirm Modal
     escConfirmTitle: 'Xác nhận thoát hộp thoại',
@@ -181,8 +181,8 @@ const TRANSLATIONS = {
     syncingTooltipPrefix: 'Syncing Cloud data',
     syncDownloadShort: 'Download',
     syncUploadShort: 'Upload',
-    cloudPausedSparkShort: 'Cloud Paused (Spark)',
-    cloudPausedSparkPrefix: 'Cloud Firestore Paused (Spark Plan):',
+    cloudPausedSparkShort: 'Supabase Paused',
+    cloudPausedSparkPrefix: 'Supabase Cloud Paused:',
     cloudPausedShort: 'Cloud Paused',
     cloudManualPausedShort: 'Sync Paused',
     cloudPausedPrefix: 'Cloud Sync Paused:',
@@ -192,12 +192,12 @@ const TRANSLATIONS = {
     cloudPausedReconnectTooltip: 'Cloud sync is paused. Click Cloud Sync to manually reconnect.',
     cloudManualPausedTooltip:
       'Cloud auto-sync is PAUSED (local changes are safely saved) — Click to RESUME auto-sync & sync now',
-    cloudErrorPrefix: 'Cloud Firestore Error:',
-    cloudQuotaExceeded: 'Daily Cloud Firestore quota exceeded',
-    cloudQuotaExceededShort: 'Quota Exceeded',
+    cloudErrorPrefix: 'Supabase Cloud Error:',
+    cloudQuotaExceeded: 'Supabase Cloud rate limit reached',
+    cloudQuotaExceededShort: 'Rate Limited',
     cloudSyncedTooltip:
       'Auto Cloud Sync is ON — Click to PAUSE sync (manage daily traffic & sync count)',
-    cloudConnectTooltip: 'Click to connect & sync changed data only with Cloud Firestore (saves daily read quota)',
+    cloudConnectTooltip: 'Click to connect & sync changed data only with Supabase Cloud',
     switchGoogleAccount: 'Switch Google Account',
     requestLogoutOther: 'Request Logout on Other Device',
     sendingRequest: 'Sending request...',
@@ -258,16 +258,16 @@ const TRANSLATIONS = {
     redirectingToGoogle: 'Redirecting to Google sign-in...',
     currentGoogleAccount: 'Current Google account',
     continueWithAccount: 'Continue with',
-    googleAuthHeaderBadge: 'Authenticated via Google Cloud',
+    googleAuthHeaderBadge: 'Authenticated via Supabase Auth',
     googleAuthTitle: 'Sign In With Google',
-    googleAuthDesc: 'Sign in directly with your Google account (Gmail) to access the system and sync real-time inventory between PC and Mobile.',
+    googleAuthDesc: 'Sign in directly with your Google account (Gmail) via Supabase Auth to access the system and sync real-time inventory between PC and Mobile.',
     singleDeviceNotice: 'Each Google account is restricted to 1 active device at a time to preserve inventory integrity.',
     adminDefaultNotice: 'Account voduongphu@gmail.com is granted default Main Administrator (Admin) privileges.',
     staffNotice: 'Only Google mail accounts declared and granted access by the Admin in "User Accounts" are authorized to sign in.',
     heroTitle: 'Logistics & Inventory Management System',
     heroSubtitle: 'Enterprise construction project inventory management by Packing List, Shipment, Package No., Crate/Bundle, Manufacturer & Supplier.',
     heroSubbrand: 'Project equipment logistics governance',
-    heroFeatureRealtime: 'Real-Time Google Cloud Sync',
+    heroFeatureRealtime: 'Real-Time Supabase Cloud Sync',
     heroFeatureRealtimeDesc: 'One-tap Google sign-in with automatic data consistency across all devices',
     heroFeatureExcel: 'Inbound/Outbound & Bulk Excel Import',
     heroFeatureExcelDesc: 'Effortlessly processes 100,000+ inventory line items',
@@ -293,9 +293,9 @@ const TRANSLATIONS = {
     sessionReplacedSecurityHint:
       'If this was not you signing in on a new device, please sign back in with your Google account and review your account security.',
     acknowledgeReturnGoogle: 'Understood & Return to Google Sign-In',
-    cloudNoticeTitle: 'Cloud Firestore Connection Notice',
+    cloudNoticeTitle: 'Supabase Cloud Connection Notice',
     cloudNoticeDefaultDesc:
-      'Cloud Firestore connection is temporarily interrupted. Please try signing in again or check your internet connection.',
+      'Supabase Cloud connection is temporarily interrupted. Please try signing in again or check your internet connection.',
 
     // ESC Confirm Modal
     escConfirmTitle: 'Confirm Closing Dialog',
@@ -696,10 +696,24 @@ const UI_PHRASES_EN: Record<string, string> = {
     'The browser blocked the sign-in popup window. Please allow popups for this site and try again.',
   'Tài khoản Google không cung cấp địa chỉ email hợp lệ. Vui lòng chọn tài khoản Google khác.':
     'This Google account did not provide a valid email address. Please choose another Google account.',
-  'Firebase Authentication báo dự án chưa bật gói Blaze/Billing. Vui lòng kiểm tra cấu hình thanh toán trên Firebase Console.':
-    'Firebase Authentication reported that billing/Blaze is not enabled. Please check billing settings in Firebase Console.',
-  'Firebase Authentication tạm vượt hạn mức. Vui lòng thử lại sau ít phút hoặc kiểm tra hạn mức trên Firebase Console.':
-    'Firebase Authentication temporarily exceeded its quota. Please try again shortly or check Firebase Console.',
+  'Chưa cấu hình biến môi trường VITE_SUPABASE_URL và VITE_SUPABASE_ANON_KEY cho Supabase Auth & Cloud Sync.':
+    'VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY environment variables are not configured for Supabase Auth & Cloud Sync.',
+  'Chưa cấu hình kết nối Supabase (VITE_SUPABASE_URL và VITE_SUPABASE_ANON_KEY). Vui lòng thiết lập biến môi trường để sử dụng đăng nhập Google qua Supabase Auth.':
+    'Supabase connection is not configured (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY). Please set these environment variables to enable Google sign-in via Supabase Auth.',
+  'Biến môi trường VITE_SUPABASE_URL hoặc VITE_SUPABASE_ANON_KEY vẫn đang chứa giá trị mẫu. Vui lòng cập nhật thông tin dự án Supabase thật.':
+    'VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY still contains placeholder values. Please update with your real Supabase project credentials.',
+  'VITE_SUPABASE_URL phải bắt đầu bằng https:// (hoặc http://localhost khi chạy nội bộ).':
+    'VITE_SUPABASE_URL must start with https:// (or http://localhost for local development).',
+  'VITE_SUPABASE_URL không đúng định dạng URL hợp lệ.':
+    'VITE_SUPABASE_URL is not a valid URL format.',
+  'Nhà cung cấp Google OAuth chưa được bật trong Supabase Authentication -> Providers -> Google.':
+    'Google OAuth provider is not enabled in Supabase Authentication -> Providers -> Google.',
+  'Supabase Auth đang tạm giới hạn tần suất yêu cầu. Vui lòng thử lại sau ít phút.':
+    'Supabase Auth is temporarily rate-limiting requests. Please try again shortly.',
+  'Chưa khởi tạo bảng dữ liệu trên Supabase. Vui lòng chạy file supabase/schema.sql trong Supabase SQL Editor rồi thử đồng bộ lại.':
+    'Supabase database tables are not initialized yet. Please run supabase/schema.sql in Supabase SQL Editor and retry syncing.',
+  'Kết nối mạng bị gián đoạn khi xác thực với Google qua Supabase Auth. Vui lòng kiểm tra Internet và thử lại.':
+    'Network connection interrupted while authenticating with Google via Supabase Auth. Please check your internet and try again.',
   'Kết nối mạng bị gián đoạn khi xác thực với Google. Vui lòng kiểm tra Internet và thử lại.':
     'Network connection interrupted while authenticating with Google. Please check your internet and try again.',
   'Đã tạm dừng tự động đồng bộ Cloud. Các thay đổi dữ liệu vẫn được lưu an toàn tại máy — bấm lại nút "Đồng Bộ Cloud" để bật lại và đồng bộ.':

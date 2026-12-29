@@ -1,6 +1,6 @@
 import { StorageService } from './storage';
-import { FirestoreSyncService, type CloudSyncSnapshotState } from './firestoreSync';
-import { getLastFirestoreQuotaMessage, isLikelyMobileDevice } from './firebase';
+import { SupabaseSyncService, type CloudSyncSnapshotState } from './supabaseSync';
+import { getLastCloudQuotaMessage, isLikelyMobileDevice } from './supabase';
 import type {
   User,
   Warehouse,
@@ -214,7 +214,7 @@ let startupRetryAttempt = 0;
 let authChannel: BroadcastChannel | null = null;
 let lastKnownOsdRev = 0;
 let pendingRedirectResumePromise: Promise<LoginServerResult | null> | null = null;
-let isResumingRedirectFlag = FirestoreSyncService.hasPendingGoogleRedirect();
+let isResumingRedirectFlag = SupabaseSyncService.hasPendingGoogleRedirect();
 const redirectResumeListeners = new Set<(resuming: boolean) => void>();
 
 function setResumingRedirectState(resuming: boolean): void {
@@ -398,7 +398,7 @@ function rememberRevokedLocalToken(token?: string | null): void {
     if (oldest) revokedLocalTokens.delete(oldest);
   }
   revokedLocalTokens.add(clean);
-  FirestoreSyncService.markTokenRevoked(clean);
+  SupabaseSyncService.markTokenRevoked(clean);
 }
 
 async function awaitPendingLogout(timeoutMs = 1800): Promise<void> {
@@ -409,7 +409,7 @@ async function awaitPendingLogout(timeoutMs = 1800): Promise<void> {
   ]);
 }
 
-const APP_AUTH_COOKIE_PATTERN = /^(vtp|auth|session|token|login|user|g_state|g_csrf|firebase)/i;
+const APP_AUTH_COOKIE_PATTERN = /^(vtp|auth|session|token|login|user|g_state|g_csrf|sb-|supabase)/i;
 
 function clearBrowserAuthCookiesAndArtifacts(userKeyToClear?: string): void {
   pendingInvalidation = null;
@@ -665,9 +665,9 @@ function triggerLocalKickOut(info: SessionInvalidationInfo): void {
     username: info.username || current?.user.username,
     fullName: info.fullName || current?.user.fullName
   };
-  FirestoreSyncService.watchActiveSession(null);
+  SupabaseSyncService.watchActiveSession(null);
   clearStoredUnifiedSession();
-  void FirestoreSyncService.disconnectGoogleAccount().catch(() => {});
+  void SupabaseSyncService.disconnectGoogleAccount().catch(() => {});
   if (!current && sessionInvalidatedListeners.size === 0) {
     return;
   }
@@ -721,7 +721,7 @@ async function fetchJson<T>(
   const { timeoutMs: customTimeoutMs, ...requestInit } = init || {};
   const headers = new Headers(requestInit.headers || {});
   let sentSessionToken = '';
-  if (url.startsWith('/api/sync') && !FirestoreSyncService.isCloudConnected()) {
+  if (url.startsWith('/api/sync') && !SupabaseSyncService.isCloudConnected()) {
     const current = getStoredUnifiedSession();
     if (
       current &&
@@ -784,7 +784,7 @@ async function fetchJson<T>(
 
   // Chỉ đăng xuất nếu header lỗi phiên thuộc đúng phiên hiện đang lưu và không dùng khóa Cloud Firestore
   if (
-    !FirestoreSyncService.isCloudConnected() &&
+    !SupabaseSyncService.isCloudConnected() &&
     invalidatedReason &&
     invalidatedReason !== 'missing' &&
     authTransitionCount === 0 &&
@@ -843,13 +843,13 @@ function sendWsAuthCheck(): void {
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
   const current = getStoredUnifiedSession();
   const isCloudActive =
-    !FirestoreSyncService.isConnectionPaused() &&
-    (FirestoreSyncService.isCloudConnected() || FirestoreSyncService.hasAuthenticatedCloudUser());
+    !SupabaseSyncService.isConnectionPaused() &&
+    (SupabaseSyncService.isCloudConnected() || SupabaseSyncService.hasAuthenticatedCloudUser());
   if (
     !shouldConnectSyncWebSocket({
       hasSession: Boolean(current),
       sessionToken: current?.session.sessionToken,
-      manualPaused: FirestoreSyncService.isManualPaused(),
+      manualPaused: SupabaseSyncService.isManualPaused(),
       isCloudActive
     })
   ) {
@@ -881,28 +881,28 @@ async function verifySessionHeartbeat(
   const current = getStoredUnifiedSession();
   if (!current) return;
 
-  const fbUser = FirestoreSyncService.getCurrentFirebaseUser();
+  const fbUser = SupabaseSyncService.getCurrentFirebaseUser();
   const watchKey = resolveConsistentSessionKey({
     user: current.user,
     fallbackKey: current.session.userKey,
     firebaseEmail: fbUser?.email
   });
   const isCloudSession =
-    FirestoreSyncService.isCloudConnected() ||
-    FirestoreSyncService.hasAuthenticatedCloudUser() ||
+    SupabaseSyncService.isCloudConnected() ||
+    SupabaseSyncService.hasAuthenticatedCloudUser() ||
     current.session.sessionToken.startsWith('cloud.');
 
   // Khi dùng Cloud Firestore: lắng nghe tức thì qua onSnapshot và kiểm tra máy chủ khi khởi tạo/quay lại ứng dụng (có giãn cách tối thiểu 12 giây)
   if (isCloudSession) {
-    if (FirestoreSyncService.hasAuthenticatedCloudUser()) {
-      FirestoreSyncService.watchActiveSession(watchKey);
+    if (SupabaseSyncService.hasAuthenticatedCloudUser()) {
+      SupabaseSyncService.watchActiveSession(watchKey);
     }
     const nowMs = Date.now();
     const shouldCheckServerNow =
       forceImmediate &&
-      FirestoreSyncService.hasAuthenticatedCloudUser() &&
+      SupabaseSyncService.hasAuthenticatedCloudUser() &&
       (bypassCloudThrottle ||
-        !FirestoreSyncService.isWatchingSession(watchKey) ||
+        !SupabaseSyncService.isWatchingSession(watchKey) ||
         nowMs - lastCloudServerVerifyAtMs >= CLOUD_WAKE_VERIFY_MIN_INTERVAL_MS);
     if (!shouldCheckServerNow) {
       return;
@@ -911,7 +911,7 @@ async function verifySessionHeartbeat(
     lastCloudServerVerifyAtMs = nowMs;
     isVerifyingSession = true;
     try {
-      const cloudRes = await FirestoreSyncService.verifySessionWithCloud(current.session);
+      const cloudRes = await SupabaseSyncService.verifySessionWithCloud(current.session);
       const latestLocal = getStoredUnifiedSession();
       if (
         authTransitionCount > 0 ||
@@ -1077,7 +1077,7 @@ function inspectManifestActiveSessions(
 
   // Khi đang kết nối Google Cloud Firestore, Firestore là nguồn sự thật duy nhất về phiên.
   // Tránh việc manifest cũ từ máy chủ nội bộ /api/sync can thiệp gây đăng xuất sai.
-  if (FirestoreSyncService.isCloudConnected()) {
+  if (SupabaseSyncService.isCloudConnected()) {
     return true;
   }
 
@@ -1364,7 +1364,7 @@ async function reconcileLocalServerOnly(options?: {
 
   if (
     authTransitionCount === 0 &&
-    !FirestoreSyncService.isCloudConnected() &&
+    !SupabaseSyncService.isCloudConnected() &&
     (getStoredUnifiedSession()?.session.sessionToken || '') === tokenBeforeManifest
   ) {
     inspectManifestActiveSessions(manifest.activeSessions, manifest.users);
@@ -1382,8 +1382,8 @@ async function reconcileLocalServerOnly(options?: {
       notifyOsdListeners(StorageService.getOsdReceipts());
     }
     lastKnownOsdRev = Math.max(lastKnownOsdRev, Number((manifest as any).osdRevision) || 0);
-    if (osdChanged && !FirestoreSyncService.isCloudConnected() && FirestoreSyncService.hasAuthenticatedCloudUser()) {
-      void FirestoreSyncService.pushOsdRealtimeToCloud().catch(() => {});
+    if (osdChanged && !SupabaseSyncService.isCloudConnected() && SupabaseSyncService.hasAuthenticatedCloudUser()) {
+      void SupabaseSyncService.pushOsdRealtimeToCloud().catch(() => {});
     }
   }
 
@@ -1720,7 +1720,7 @@ async function reconcileInternal(options?: {
 
   if (
     shouldSkipAutoCloudActivity({
-      connectionPaused: FirestoreSyncService.isManualPaused(),
+      connectionPaused: SupabaseSyncService.isManualPaused(),
       isManualTrigger: options?.trigger === 'manual'
     })
   ) {
@@ -1731,7 +1731,7 @@ async function reconcileInternal(options?: {
     return {
       cloudSuccess: false,
       localSuccess: false,
-      error: FirestoreSyncService.getState().errorMessage || undefined
+      error: SupabaseSyncService.getState().errorMessage || undefined
     };
   }
 
@@ -1739,7 +1739,7 @@ async function reconcileInternal(options?: {
   if (
     !shouldAllowBackgroundCloudSync({
       hasUnifiedSession: Boolean(getStoredUnifiedSession()),
-      connectionPaused: FirestoreSyncService.isManualPaused(),
+      connectionPaused: SupabaseSyncService.isManualPaused(),
       isManualTrigger: options?.trigger === 'manual',
       isInteractiveAuth: authTransitionCount > 0
     })
@@ -1792,11 +1792,11 @@ async function reconcileInternal(options?: {
   const bootSess = getStoredUnifiedSession();
   if (
     (options?.trigger === 'startup' || options?.trigger === 'manual') &&
-    (!FirestoreSyncService.getState().authReady || Boolean(bootSess?.session.sessionToken.startsWith('cloud.'))) &&
-    !FirestoreSyncService.isCloudConnected() &&
-    !FirestoreSyncService.isConnectionPaused()
+    (!SupabaseSyncService.getState().authReady || Boolean(bootSess?.session.sessionToken.startsWith('cloud.'))) &&
+    !SupabaseSyncService.isCloudConnected() &&
+    !SupabaseSyncService.isConnectionPaused()
   ) {
-    await FirestoreSyncService.ensureReadyForAuth(isLikelyMobileDevice() ? 8000 : 5000);
+    await SupabaseSyncService.ensureReadyForAuth(isLikelyMobileDevice() ? 8000 : 5000);
   }
 
   if (authTransitionCount > 0) {
@@ -1833,13 +1833,13 @@ async function reconcileInternal(options?: {
     metaDirty ||
     materialsDirty ||
     localReceiptsDirty ||
-    FirestoreSyncService.hasPendingLocalChanges();
-  const remoteUpdatedAtMs = FirestoreSyncService.getLatestRemoteUpdatedAtMs();
-  const hasRemoteManifestChanges = FirestoreSyncService.hasUnappliedRemoteChanges();
-  const isCloudPaused = FirestoreSyncService.isConnectionPaused();
+    SupabaseSyncService.hasPendingLocalChanges();
+  const remoteUpdatedAtMs = SupabaseSyncService.getLatestRemoteUpdatedAtMs();
+  const hasRemoteManifestChanges = SupabaseSyncService.hasUnappliedRemoteChanges();
+  const isCloudPaused = SupabaseSyncService.isConnectionPaused();
   const isCloudHealthy =
     !isCloudPaused &&
-    (FirestoreSyncService.isCloudConnected() || FirestoreSyncService.hasAuthenticatedCloudUser());
+    (SupabaseSyncService.isCloudConnected() || SupabaseSyncService.hasAuthenticatedCloudUser());
   const effectiveSkipLocalServer = resolveEffectiveSkipLocalServer({
     explicitSkipLocalServer: options?.skipLocalServer,
     isCloudActive: isCloudHealthy,
@@ -1859,7 +1859,7 @@ async function reconcileInternal(options?: {
       options?.trigger === 'startup' ||
       options?.trigger === 'remote' ||
       !isCloudHealthy ||
-      !FirestoreSyncService.isRealtimeWorkspaceAttached()
+      !SupabaseSyncService.isRealtimeWorkspaceAttached()
   });
 
   if (!preCheck.shouldProceedWithSync) {
@@ -1879,7 +1879,7 @@ async function reconcileInternal(options?: {
   const mySyncControlEpoch = syncControlEpoch;
   let spinnerActivated = false;
   const activateSpinner = () => {
-    if (mySyncControlEpoch !== syncControlEpoch || FirestoreSyncService.isManualPaused()) {
+    if (mySyncControlEpoch !== syncControlEpoch || SupabaseSyncService.isManualPaused()) {
       return;
     }
     if (!spinnerActivated) {
@@ -1893,7 +1893,7 @@ async function reconcileInternal(options?: {
 
   let runPromise: typeof activeReconcilePromise = null;
   runPromise = (async () => {
-    FirestoreSyncService.resetTransferProgressIfIdle();
+    SupabaseSyncService.resetTransferProgressIfIdle();
     localTransferTracker.begin();
     let cloudSuccess = false;
     let localSuccess = false;
@@ -1910,10 +1910,10 @@ async function reconcileInternal(options?: {
       // 1. Ưu tiên đồng bộ 2 chiều thời gian thực qua Cloud Firestore khi Cloud không bị tạm dừng
       if (
         authTransitionCount === 0 &&
-        !FirestoreSyncService.isConnectionPaused() &&
-        (FirestoreSyncService.isCloudConnected() || FirestoreSyncService.hasAuthenticatedCloudUser())
+        !SupabaseSyncService.isConnectionPaused() &&
+        (SupabaseSyncService.isCloudConnected() || SupabaseSyncService.hasAuthenticatedCloudUser())
       ) {
-        const cloudRes = await FirestoreSyncService.reconcileWithCloudDetailed({
+        const cloudRes = await SupabaseSyncService.reconcileWithCloudDetailed({
           forceManifestRefresh: Boolean(options?.forceManifestRefresh),
           onWorkDetected: activateSpinner,
           isManualTrigger: options?.trigger === 'manual'
@@ -1921,7 +1921,7 @@ async function reconcileInternal(options?: {
         cloudSuccess = cloudRes.ok;
         pulledChanges = Boolean(cloudRes.pulledChanges);
         pushedChanges = Boolean(cloudRes.pushedChanges);
-        cloudQuotaExceeded = Boolean(cloudRes.quotaExceeded || FirestoreSyncService.isQuotaExhausted());
+        cloudQuotaExceeded = Boolean(cloudRes.quotaExceeded || SupabaseSyncService.isQuotaExhausted());
         if (cloudRes.ok) {
           startupRetryAttempt = 0;
           updateNetworkStatus(true);
@@ -1958,9 +1958,9 @@ async function reconcileInternal(options?: {
           }
         }
       } else {
-        if (FirestoreSyncService.isQuotaExhausted()) {
+        if (SupabaseSyncService.isQuotaExhausted()) {
           cloudQuotaExceeded = true;
-          syncError = getLastFirestoreQuotaMessage();
+          syncError = getLastCloudQuotaMessage();
         }
         // 2. Fallback đồng bộ máy chủ ứng dụng (/api/sync + WebSocket) khi chưa kết nối hoặc Cloud đang tự động tạm dừng
         try {
@@ -1972,7 +1972,7 @@ async function reconcileInternal(options?: {
           updateNetworkStatus(true);
         } catch (localErr) {
           syncError = syncError || (localErr instanceof Error ? localErr.message : String(localErr));
-          if (!FirestoreSyncService.isCloudConnected()) {
+          if (!SupabaseSyncService.isCloudConnected()) {
             console.warn('Local server sync unavailable:', localErr);
           }
         }
@@ -1986,7 +1986,7 @@ async function reconcileInternal(options?: {
           cloudQuotaExceeded: cloudQuotaExceeded && !localSuccess
         })
       ) {
-        const latestRemoteTs = FirestoreSyncService.getLatestRemoteUpdatedAtMs();
+        const latestRemoteTs = SupabaseSyncService.getLatestRemoteUpdatedAtMs();
         const nextSyncedAt =
           lastLocalMutationTimestamp <= passStartedAt
             ? Math.max(Date.now(), latestRemoteTs || 0)
@@ -2010,7 +2010,7 @@ async function reconcileInternal(options?: {
       }
 
       const isSuperseded = mySyncControlEpoch !== syncControlEpoch;
-      const isPausedNow = FirestoreSyncService.isManualPaused();
+      const isPausedNow = SupabaseSyncService.isManualPaused();
       if (isSuperseded) {
         // Bị thay thế bởi thao tác Bật/Tắt đồng bộ mới hơn -> không ghi đè trạng thái hay đặt lịch chạy tiếp
       } else {
@@ -2018,7 +2018,7 @@ async function reconcileInternal(options?: {
           !isPausedNow &&
           (pendingReconcile ||
             (pendingRemoteReconcile &&
-              (!isCloudHealthy || FirestoreSyncService.hasUnappliedRemoteChanges()))) &&
+              (!isCloudHealthy || SupabaseSyncService.hasUnappliedRemoteChanges()))) &&
           (options?.followUpDepth || 0) < 2;
 
         if (shouldRunFollowUp) {
@@ -2053,7 +2053,7 @@ async function reconcileInternal(options?: {
               !cloudQuotaExceeded &&
               (options?.trigger === 'startup' || options?.trigger === 'manual' || options?.trigger === 'remote') &&
               (typeof navigator === 'undefined' || navigator.onLine) &&
-              Boolean(getStoredUnifiedSession() || FirestoreSyncService.hasAuthenticatedCloudUser());
+              Boolean(getStoredUnifiedSession() || SupabaseSyncService.hasAuthenticatedCloudUser());
 
             if (isCloudSessionRecoveryNeeded && startupRetryAttempt < 1) {
               const delayMs = 3000;
@@ -2061,7 +2061,7 @@ async function reconcileInternal(options?: {
               clearStartupRetryTimer();
               startupRetryTimer = setTimeout(() => {
                 startupRetryTimer = null;
-                if (!FirestoreSyncService.isManualPaused()) {
+                if (!SupabaseSyncService.isManualPaused()) {
                   void reconcileInternal({
                     trigger: 'startup',
                     skipLocalServer: effectiveSkipLocalServer,
@@ -2093,7 +2093,7 @@ async function reconcileInternal(options?: {
 
 function schedulePush(delayMs = 350): void {
   if (pushDebounceTimer) clearTimeout(pushDebounceTimer);
-  if (FirestoreSyncService.isManualPaused()) {
+  if (SupabaseSyncService.isManualPaused()) {
     pushDebounceTimer = null;
     return;
   }
@@ -2204,13 +2204,13 @@ function connectWebSocket(force = false): void {
   if (typeof window === 'undefined') return;
   const currentSess = getStoredUnifiedSession();
   const isCloudActive =
-    !FirestoreSyncService.isConnectionPaused() &&
-    (FirestoreSyncService.isCloudConnected() || FirestoreSyncService.hasAuthenticatedCloudUser());
+    !SupabaseSyncService.isConnectionPaused() &&
+    (SupabaseSyncService.isCloudConnected() || SupabaseSyncService.hasAuthenticatedCloudUser());
   if (
     !shouldConnectSyncWebSocket({
       hasSession: Boolean(currentSess),
       sessionToken: currentSess?.session.sessionToken,
-      manualPaused: FirestoreSyncService.isManualPaused(),
+      manualPaused: SupabaseSyncService.isManualPaused(),
       isCloudActive
     })
   ) {
@@ -2317,7 +2317,7 @@ function connectWebSocket(force = false): void {
         }
 
         if (msg.type === 'auth:session_expired') {
-          if (FirestoreSyncService.isCloudConnected()) {
+          if (SupabaseSyncService.isCloudConnected()) {
             return;
           }
           const current = getStoredUnifiedSession();
@@ -2338,9 +2338,9 @@ function connectWebSocket(force = false): void {
           }
           const currentSess = getStoredUnifiedSession();
           const isCloudHealthy =
-            !FirestoreSyncService.isConnectionPaused() &&
-            (FirestoreSyncService.isCloudConnected() ||
-              FirestoreSyncService.hasAuthenticatedCloudUser() ||
+            !SupabaseSyncService.isConnectionPaused() &&
+            (SupabaseSyncService.isCloudConnected() ||
+              SupabaseSyncService.hasAuthenticatedCloudUser() ||
               Boolean(currentSess?.session.sessionToken.startsWith('cloud.')));
           if (!isCloudHealthy) {
             const srvRev = Number(msg.serverRevision) || 0;
@@ -2371,7 +2371,7 @@ function connectWebSocket(force = false): void {
       if (ws === socket) {
         ws = null;
       }
-      if (FirestoreSyncService.isManualPaused() || !getStoredUnifiedSession()) {
+      if (SupabaseSyncService.isManualPaused() || !getStoredUnifiedSession()) {
         if (reconnectTimer) clearTimeout(reconnectTimer);
         reconnectTimer = null;
         return;
@@ -2400,7 +2400,7 @@ function connectWebSocket(force = false): void {
       }
     };
   } catch {
-    if (FirestoreSyncService.isManualPaused() || !getStoredUnifiedSession()) {
+    if (SupabaseSyncService.isManualPaused() || !getStoredUnifiedSession()) {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       reconnectTimer = null;
       return;
@@ -2436,7 +2436,7 @@ export const SyncService = {
       loadDashboardLayoutForUser(initialSess.user);
     }
 
-    FirestoreSyncService.init({
+    SupabaseSyncService.init({
       isLocalSessionStillActive: (token: string) =>
         Boolean(
           token &&
@@ -2515,7 +2515,7 @@ export const SyncService = {
       } else if (kind === 'inbound' || kind === 'outbound') {
         localReceiptsDirty = true;
       }
-      FirestoreSyncService.markLocalMutation(kind, codes, details);
+      SupabaseSyncService.markLocalMutation(kind, codes, details);
       if (kind === 'osd') {
         notifyOsdListeners(StorageService.getOsdReceipts());
         try {
@@ -2527,11 +2527,11 @@ export const SyncService = {
           // ignore
         }
         if (
-          !FirestoreSyncService.isConnectionPaused() &&
-          (FirestoreSyncService.isCloudConnected() || FirestoreSyncService.hasAuthenticatedCloudUser())
+          !SupabaseSyncService.isConnectionPaused() &&
+          (SupabaseSyncService.isCloudConnected() || SupabaseSyncService.hasAuthenticatedCloudUser())
         ) {
-          void FirestoreSyncService.pushOsdRealtimeToCloud().catch(() => {});
-        } else if (!FirestoreSyncService.isManualPaused()) {
+          void SupabaseSyncService.pushOsdRealtimeToCloud().catch(() => {});
+        } else if (!SupabaseSyncService.isManualPaused()) {
           schedulePush(350);
         }
         return;
@@ -2555,38 +2555,38 @@ export const SyncService = {
 
     if (typeof window !== 'undefined') {
       const wakeCheck = () => {
-        if (FirestoreSyncService.isManualPaused()) {
+        if (SupabaseSyncService.isManualPaused()) {
           return;
         }
         const current = getStoredUnifiedSession();
         const isCloudMode =
-          !FirestoreSyncService.isConnectionPaused() &&
-          (FirestoreSyncService.isCloudConnected() ||
-            FirestoreSyncService.hasAuthenticatedCloudUser() ||
+          !SupabaseSyncService.isConnectionPaused() &&
+          (SupabaseSyncService.isCloudConnected() ||
+            SupabaseSyncService.hasAuthenticatedCloudUser() ||
             Boolean(current?.session.sessionToken.startsWith('cloud.')));
         if (isCloudMode) {
           if (ws) {
             closeWebSocketCleanly();
           }
-          if (current && FirestoreSyncService.hasAuthenticatedCloudUser()) {
+          if (current && SupabaseSyncService.hasAuthenticatedCloudUser()) {
             const watchKey = resolveConsistentSessionKey({
               user: current.user,
               fallbackKey: current.session.userKey,
-              firebaseEmail: FirestoreSyncService.getCurrentFirebaseUser()?.email
+              firebaseEmail: SupabaseSyncService.getCurrentFirebaseUser()?.email
             });
-            FirestoreSyncService.watchActiveSession(watchKey);
+            SupabaseSyncService.watchActiveSession(watchKey);
             void verifySessionHeartbeat(true);
           }
           if (
             current &&
-            FirestoreSyncService.hasAuthenticatedCloudUser() &&
-            !FirestoreSyncService.isQuotaExhausted()
+            SupabaseSyncService.hasAuthenticatedCloudUser() &&
+            !SupabaseSyncService.isQuotaExhausted()
           ) {
-            const cloudSnap = FirestoreSyncService.getState();
+            const cloudSnap = SupabaseSyncService.getState();
             if (
               cloudSnap.status === 'error' ||
-              FirestoreSyncService.hasUnappliedRemoteChanges() ||
-              !FirestoreSyncService.isRealtimeWorkspaceAttached()
+              SupabaseSyncService.hasUnappliedRemoteChanges() ||
+              !SupabaseSyncService.isRealtimeWorkspaceAttached()
             ) {
               void reconcileInternal({ trigger: 'startup', skipLocalServer: true });
             }
@@ -2612,10 +2612,10 @@ export const SyncService = {
       window.addEventListener('online', () => {
         updateNetworkStatus(true);
         resetWsReconnectBudget();
-        if (FirestoreSyncService.isManualPaused()) {
+        if (SupabaseSyncService.isManualPaused()) {
           return;
         }
-        if (FirestoreSyncService.isConnectionPaused()) {
+        if (SupabaseSyncService.isConnectionPaused()) {
           connectWebSocket(true);
           void reconcileInternal({ trigger: 'startup', forceManifestRefresh: true });
           return;
@@ -2640,9 +2640,9 @@ export const SyncService = {
         const current = getStoredUnifiedSession();
         if (!current) return;
         const isCloudMode =
-          !FirestoreSyncService.isConnectionPaused() &&
-          (FirestoreSyncService.isCloudConnected() ||
-            FirestoreSyncService.hasAuthenticatedCloudUser() ||
+          !SupabaseSyncService.isConnectionPaused() &&
+          (SupabaseSyncService.isCloudConnected() ||
+            SupabaseSyncService.hasAuthenticatedCloudUser() ||
             current.session.sessionToken.startsWith('cloud.'));
         if (isCloudMode) {
           if (ws) closeWebSocketCleanly();
@@ -2664,9 +2664,9 @@ export const SyncService = {
         if (!current || authTransitionCount > 0) return;
         // Khi sử dụng Cloud Firestore: hoàn toàn đồng bộ theo sự kiện thay đổi (onSnapshot / mutation), không giữ WebSocket hay kiểm tra định kỳ HTTP lên Cloud Run
         const isCloudMode =
-          !FirestoreSyncService.isConnectionPaused() &&
-          (FirestoreSyncService.isCloudConnected() ||
-            FirestoreSyncService.hasAuthenticatedCloudUser() ||
+          !SupabaseSyncService.isConnectionPaused() &&
+          (SupabaseSyncService.isCloudConnected() ||
+            SupabaseSyncService.hasAuthenticatedCloudUser() ||
             current.session.sessionToken.startsWith('cloud.'));
         if (isCloudMode) {
           if (ws) closeWebSocketCleanly();
@@ -2696,9 +2696,9 @@ export const SyncService = {
     }
     const current = getStoredUnifiedSession();
     if (
-      FirestoreSyncService.isCloudConnected() ||
-      (!FirestoreSyncService.isConnectionPaused() &&
-        (FirestoreSyncService.hasAuthenticatedCloudUser() ||
+      SupabaseSyncService.isCloudConnected() ||
+      (!SupabaseSyncService.isConnectionPaused() &&
+        (SupabaseSyncService.hasAuthenticatedCloudUser() ||
           Boolean(current?.session.sessionToken.startsWith('cloud.'))))
     ) {
       updateNetworkStatus(true);
@@ -2717,7 +2717,7 @@ export const SyncService = {
       updateNetworkStatus(ok);
       return ok;
     } catch {
-      if (FirestoreSyncService.isCloudConnected()) {
+      if (SupabaseSyncService.isCloudConnected()) {
         updateNetworkStatus(true);
         return true;
       }
@@ -2758,10 +2758,10 @@ export const SyncService = {
     }
 
     const currentSess = getStoredUnifiedSession();
-    const isCloudPaused = FirestoreSyncService.isConnectionPaused();
+    const isCloudPaused = SupabaseSyncService.isConnectionPaused();
     const isCloudSessionMode =
-      FirestoreSyncService.isCloudConnected() ||
-      FirestoreSyncService.hasAuthenticatedCloudUser() ||
+      SupabaseSyncService.isCloudConnected() ||
+      SupabaseSyncService.hasAuthenticatedCloudUser() ||
       Boolean(currentSess?.session.sessionToken.startsWith('cloud.'));
     const shouldTryCloud = Boolean(options?.requireCloud) || (isCloudSessionMode && !isCloudPaused);
 
@@ -2772,7 +2772,7 @@ export const SyncService = {
       connectWebSocket(true);
     }
 
-    FirestoreSyncService.resetTransferProgressIfIdle();
+    SupabaseSyncService.resetTransferProgressIfIdle();
     localTransferTracker.begin();
     try {
       // Đảm bảo commit toàn bộ hàng đợi ghi IndexedDB trước khi phân tán luồng đồng bộ
@@ -2863,14 +2863,14 @@ export const SyncService = {
 
       const finalOsdCount = StorageService.getOsdReceipts().length;
       const finalMatCount = StorageService.getMaterials().length;
-      const latestCloudState = FirestoreSyncService.getState();
+      const latestCloudState = SupabaseSyncService.getState();
       const hitQuota =
         !cloudOk &&
         (Boolean(options?.requireCloud) || !serverOk || !isCloudPaused) &&
-        (cloudQuotaExceeded || Boolean(latestCloudState.quotaExceeded) || FirestoreSyncService.isQuotaExhausted());
+        (cloudQuotaExceeded || Boolean(latestCloudState.quotaExceeded) || SupabaseSyncService.isQuotaExhausted());
 
       if (hitQuota) {
-        const quotaMsg = getLastFirestoreQuotaMessage();
+        const quotaMsg = getLastCloudQuotaMessage();
         return {
           success: false,
           quotaExceeded: true,
@@ -2886,7 +2886,7 @@ export const SyncService = {
         const errText =
           cloudErrorMsg ||
           latestCloudState.errorMessage ||
-          'Chưa thể đồng bộ với Google Cloud Firestore. Vui lòng kết nối tài khoản Google và thử lại.';
+          'Chưa thể đồng bộ với Supabase Cloud. Vui lòng kết nối tài khoản Google và thử lại.';
         return {
           success: false,
           cloudSynced: false,
@@ -2941,7 +2941,7 @@ export const SyncService = {
     closeWebSocketCleanly();
     notifySyncState(false);
 
-    const notice = FirestoreSyncService.pauseManually();
+    const notice = SupabaseSyncService.pauseManually();
     return {
       success: true,
       paused: true,
@@ -2953,19 +2953,19 @@ export const SyncService = {
   },
 
   async toggleCloudSync(): Promise<SyncResult> {
-    const cloudSnap = FirestoreSyncService.getState();
+    const cloudSnap = SupabaseSyncService.getState();
     const action = determineCloudSyncToggleAction({
       isPaused:
         cloudSnap.status === 'paused' ||
         Boolean(cloudSnap.connectionPaused) ||
-        FirestoreSyncService.isConnectionPaused(),
+        SupabaseSyncService.isConnectionPaused(),
       isSyncing: isSpinnerActive || isReconciling,
       status: cloudSnap.status,
       hasAuthenticatedCloudUser:
-        FirestoreSyncService.hasAuthenticatedCloudUser() ||
-        FirestoreSyncService.canAttemptCloudAuth(),
+        SupabaseSyncService.hasAuthenticatedCloudUser() ||
+        SupabaseSyncService.canAttemptCloudAuth(),
       hasError: cloudSnap.status === 'error',
-      quotaExceeded: Boolean(cloudSnap.quotaExceeded || FirestoreSyncService.isQuotaExhausted())
+      quotaExceeded: Boolean(cloudSnap.quotaExceeded || SupabaseSyncService.isQuotaExhausted())
     });
 
     if (action === 'pause') {
@@ -2980,15 +2980,15 @@ export const SyncService = {
       return {
         success: false,
         isOffline: true,
-        paused: FirestoreSyncService.isConnectionPaused(),
-        manualPaused: FirestoreSyncService.isManualPaused(),
+        paused: SupabaseSyncService.isConnectionPaused(),
+        manualPaused: SupabaseSyncService.isManualPaused(),
         message: 'Thiết bị đang ngoại tuyến. Vui lòng kiểm tra kết nối mạng và nhấn nút "Đồng Bộ Cloud" để thử lại.',
         osdCount: StorageService.getOsdReceipts().length
       };
     }
 
     const mySyncControlEpoch = ++syncControlEpoch;
-    const wasManualPaused = FirestoreSyncService.isManualPaused();
+    const wasManualPaused = SupabaseSyncService.isManualPaused();
 
     if (pushDebounceTimer) {
       clearTimeout(pushDebounceTimer);
@@ -2998,11 +2998,11 @@ export const SyncService = {
     startupRetryAttempt = 0;
 
     // Cho phép thử kết nối lại ngay khi người dùng bấm nút Đồng Bộ Cloud thủ công
-    FirestoreSyncService.resetCircuitForManualRetry();
+    SupabaseSyncService.resetCircuitForManualRetry();
     closeWebSocketCleanly();
     void verifySessionHeartbeat(true, true);
 
-    if (!FirestoreSyncService.isCloudConnected() && !FirestoreSyncService.hasAuthenticatedCloudUser()) {
+    if (!SupabaseSyncService.isCloudConnected() && !SupabaseSyncService.hasAuthenticatedCloudUser()) {
       const connRes = await this.connectCloudSync({
         reuseExistingIfAvailable: true,
         forceSelectAccount: false,
@@ -3011,10 +3011,10 @@ export const SyncService = {
       if (mySyncControlEpoch !== syncControlEpoch) {
         return {
           success: true,
-          paused: FirestoreSyncService.isConnectionPaused(),
-          manualPaused: FirestoreSyncService.isManualPaused(),
+          paused: SupabaseSyncService.isConnectionPaused(),
+          manualPaused: SupabaseSyncService.isManualPaused(),
           cloudSynced: false,
-          message: FirestoreSyncService.getState().pauseReason || '',
+          message: SupabaseSyncService.getState().pauseReason || '',
           osdCount: StorageService.getOsdReceipts().length
         };
       }
@@ -3027,22 +3027,22 @@ export const SyncService = {
         };
       }
       if (!connRes.success) {
-        const hitQuota = FirestoreSyncService.isQuotaExhausted();
-        const quotaMsg = getLastFirestoreQuotaMessage();
+        const hitQuota = SupabaseSyncService.isQuotaExhausted();
+        const quotaMsg = getLastCloudQuotaMessage();
         return {
           success: false,
-          paused: Boolean(connRes.paused || FirestoreSyncService.isConnectionPaused()),
+          paused: Boolean(connRes.paused || SupabaseSyncService.isConnectionPaused()),
           quotaExceeded: hitQuota,
           cloudSynced: false,
           message: hitQuota ? quotaMsg : connRes.message,
           error: hitQuota ? quotaMsg : connRes.message
         };
       }
-      if (FirestoreSyncService.isQuotaExhausted()) {
-        const quotaMsg = getLastFirestoreQuotaMessage();
+      if (SupabaseSyncService.isQuotaExhausted()) {
+        const quotaMsg = getLastCloudQuotaMessage();
         return {
           success: false,
-          paused: FirestoreSyncService.isConnectionPaused(),
+          paused: SupabaseSyncService.isConnectionPaused(),
           quotaExceeded: true,
           cloudSynced: false,
           message: quotaMsg,
@@ -3053,7 +3053,7 @@ export const SyncService = {
       return {
         success: true,
         cloudSynced: true,
-        message: 'Đã kết nối & đồng bộ dữ liệu thay đổi từ Cloud Firestore thành công!',
+        message: 'Đã kết nối & đồng bộ dữ liệu thay đổi từ Supabase Cloud thành công!',
         osdCount: StorageService.getOsdReceipts().length
       };
     }
@@ -3067,20 +3067,20 @@ export const SyncService = {
     if (mySyncControlEpoch !== syncControlEpoch) {
       return {
         success: true,
-        paused: FirestoreSyncService.isConnectionPaused(),
-        manualPaused: FirestoreSyncService.isManualPaused(),
+        paused: SupabaseSyncService.isConnectionPaused(),
+        manualPaused: SupabaseSyncService.isManualPaused(),
         cloudSynced: false,
-        message: FirestoreSyncService.getState().pauseReason || '',
+        message: SupabaseSyncService.getState().pauseReason || '',
         osdCount
       };
     }
     if (!reconRes.cloudSuccess) {
-      const cloudState = FirestoreSyncService.getState();
-      if (reconRes.cloudQuotaExceeded || cloudState.quotaExceeded || FirestoreSyncService.isQuotaExhausted()) {
-        const quotaMsg = getLastFirestoreQuotaMessage();
+      const cloudState = SupabaseSyncService.getState();
+      if (reconRes.cloudQuotaExceeded || cloudState.quotaExceeded || SupabaseSyncService.isQuotaExhausted()) {
+        const quotaMsg = getLastCloudQuotaMessage();
         return {
           success: false,
-          paused: FirestoreSyncService.isConnectionPaused(),
+          paused: SupabaseSyncService.isConnectionPaused(),
           quotaExceeded: true,
           cloudSynced: false,
           localSynced: reconRes.localSuccess,
@@ -3092,10 +3092,10 @@ export const SyncService = {
       const errMsg =
         reconRes.error ||
         cloudState.errorMessage ||
-        'Chưa thể đồng bộ với Google Cloud Firestore. Vui lòng thử lại.';
+        'Chưa thể đồng bộ với Supabase Cloud. Vui lòng thử lại.';
       return {
         success: false,
-        paused: FirestoreSyncService.isConnectionPaused(),
+        paused: SupabaseSyncService.isConnectionPaused(),
         cloudSynced: false,
         localSynced: reconRes.localSuccess,
         error: errMsg,
@@ -3105,10 +3105,10 @@ export const SyncService = {
     }
 
     const currentSess = getStoredUnifiedSession();
-    if (currentSess && FirestoreSyncService.hasAuthenticatedCloudUser()) {
+    if (currentSess && SupabaseSyncService.hasAuthenticatedCloudUser()) {
       const watchKey = canonicalUserSessionKey(currentSess.user) || currentSess.session.userKey;
-      if (!FirestoreSyncService.isWatchingSession(watchKey)) {
-        FirestoreSyncService.watchActiveSession(watchKey);
+      if (!SupabaseSyncService.isWatchingSession(watchKey)) {
+        SupabaseSyncService.watchActiveSession(watchKey);
       }
     }
 
@@ -3125,8 +3125,8 @@ export const SyncService = {
           ? `Đã bật lại tự động đồng bộ Cloud và cập nhật dữ liệu thay đổi thành công (${StorageService.getMaterials().length} vật tư, ${osdCount} OSD).`
           : 'Đã bật lại tự động đồng bộ Cloud (dữ liệu đã khớp, không có thay đổi mới).'
         : hasDelta
-          ? `Đã đồng bộ phần dữ liệu thay đổi lên/từ Cloud Firestore thành công (${StorageService.getMaterials().length} vật tư, ${osdCount} OSD).`
-          : 'Dữ liệu đã khớp với Cloud Firestore (không có thay đổi mới, không phát sinh lượt đồng bộ thừa).'
+          ? `Đã đồng bộ phần dữ liệu thay đổi lên/từ Supabase Cloud thành công (${StorageService.getMaterials().length} vật tư, ${osdCount} OSD).`
+          : 'Dữ liệu đã khớp với Supabase Cloud (không có thay đổi mới, không phát sinh lượt đồng bộ thừa).'
     };
   },
 
@@ -3152,21 +3152,21 @@ export const SyncService = {
           // ignore
         }
 
-        if (FirestoreSyncService.isManualPaused()) {
+        if (SupabaseSyncService.isManualPaused()) {
           return { success: true };
         }
 
         if (
-          !FirestoreSyncService.isConnectionPaused() &&
-          (FirestoreSyncService.isCloudConnected() || FirestoreSyncService.hasAuthenticatedCloudUser())
+          !SupabaseSyncService.isConnectionPaused() &&
+          (SupabaseSyncService.isCloudConnected() || SupabaseSyncService.hasAuthenticatedCloudUser())
         ) {
-          const ok = await FirestoreSyncService.pushOsdRealtimeToCloud();
-          if (!ok && FirestoreSyncService.isQuotaExhausted()) {
-            return { success: false, error: getLastFirestoreQuotaMessage() };
+          const ok = await SupabaseSyncService.pushOsdRealtimeToCloud();
+          if (!ok && SupabaseSyncService.isQuotaExhausted()) {
+            return { success: false, error: getLastCloudQuotaMessage() };
           }
           return {
             success: ok,
-            error: ok ? undefined : FirestoreSyncService.getState().errorMessage || undefined
+            error: ok ? undefined : SupabaseSyncService.getState().errorMessage || undefined
           };
         }
 
@@ -3200,31 +3200,31 @@ export const SyncService = {
   },
 
   getCloudState(): CloudSyncSnapshotState {
-    return FirestoreSyncService.getState();
+    return SupabaseSyncService.getState();
   },
 
   hasAuthenticatedCloudUser(): boolean {
-    return FirestoreSyncService.hasAuthenticatedCloudUser();
+    return SupabaseSyncService.hasAuthenticatedCloudUser();
   },
 
   subscribeCloudState(listener: (state: CloudSyncSnapshotState) => void): () => void {
-    return FirestoreSyncService.subscribeState(listener);
+    return SupabaseSyncService.subscribeState(listener);
   },
 
   async autoConnectAndSyncIfPossible(): Promise<{ success: boolean; email?: string | null }> {
-    const res = await FirestoreSyncService.autoConnectIfPossible();
+    const res = await SupabaseSyncService.autoConnectIfPossible();
     if (res.success) {
       const current = getStoredUnifiedSession();
       if (current) {
         const prefKey = resolveDashboardPrefKey(current.user);
         setActiveDashboardPrefKey(prefKey);
         const migrated = loadDashboardLayoutForUser(current.user);
-        FirestoreSyncService.watchDashboardPreferences(prefKey);
+        SupabaseSyncService.watchDashboardPreferences(prefKey);
         if (migrated.migratedFromLegacy || isDashboardLayoutDirty(prefKey)) {
-          void FirestoreSyncService.syncDashboardPreferences(prefKey);
+          void SupabaseSyncService.syncDashboardPreferences(prefKey);
         }
-        void FirestoreSyncService.syncActiveSessionToCloudIfConnected(current.session);
-        const fbUid = FirestoreSyncService.getCurrentFirebaseUser()?.uid || current.user.authUid;
+        void SupabaseSyncService.syncActiveSessionToCloudIfConnected(current.session);
+        const fbUid = SupabaseSyncService.getCurrentFirebaseUser()?.uid || current.user.authUid;
         const entry = createLoginHistoryEntry({
           user: current.user,
           userKey: current.session.userKey,
@@ -3241,7 +3241,7 @@ export const SyncService = {
             (fbUid && e.authUid === fbUid) ||
             normUserKey(e.username) === normUserKey(current.user.username)
         );
-        void FirestoreSyncService.recordLoginHistoryToCloud(
+        void SupabaseSyncService.recordLoginHistoryToCloud(
           myCloudEntries.length > 0 ? myCloudEntries.slice(0, 20) : [entry]
         );
       }
@@ -3262,11 +3262,11 @@ export const SyncService = {
   }> {
     notifySyncState(true);
     try {
-      const res = await FirestoreSyncService.connectGoogleAccount(options);
+      const res = await SupabaseSyncService.connectGoogleAccount(options);
       if (res.success) {
         const current = getStoredUnifiedSession();
         if (current) {
-          await FirestoreSyncService.syncActiveSessionToCloudIfConnected(current.session);
+          await SupabaseSyncService.syncActiveSessionToCloudIfConnected(current.session);
         }
       }
       return res;
@@ -3280,10 +3280,10 @@ export const SyncService = {
     success?: boolean;
     message?: string;
   }> {
-    if (!FirestoreSyncService.hasPendingGoogleRedirect()) {
+    if (!SupabaseSyncService.hasPendingGoogleRedirect()) {
       return { handled: false };
     }
-    const redirectRes = await FirestoreSyncService.consumePendingGoogleRedirect();
+    const redirectRes = await SupabaseSyncService.consumePendingGoogleRedirect();
     if (!redirectRes.hasResult || !redirectRes.fbUser || !redirectRes.fbUser.email) {
       return { handled: false };
     }
@@ -3305,9 +3305,9 @@ export const SyncService = {
       clearTimeout(pushDebounceTimer);
       pushDebounceTimer = null;
     }
-    FirestoreSyncService.markLocalMutation('meta', undefined, { users: true });
+    SupabaseSyncService.markLocalMutation('meta', undefined, { users: true });
 
-    if (FirestoreSyncService.isManualPaused()) {
+    if (SupabaseSyncService.isManualPaused()) {
       return {
         success: true,
         count: StorageService.getUsers().length,
@@ -3316,10 +3316,10 @@ export const SyncService = {
     }
 
     if (
-      !FirestoreSyncService.isConnectionPaused() &&
-      (FirestoreSyncService.isCloudConnected() || FirestoreSyncService.hasAuthenticatedCloudUser())
+      !SupabaseSyncService.isConnectionPaused() &&
+      (SupabaseSyncService.isCloudConnected() || SupabaseSyncService.hasAuthenticatedCloudUser())
     ) {
-      const res = await FirestoreSyncService.forcePushUsersOnlyToCloud();
+      const res = await SupabaseSyncService.forcePushUsersOnlyToCloud();
       if (res.success) {
         metaDirty = false;
       }
@@ -3360,7 +3360,7 @@ export const SyncService = {
   }> {
     notifySyncState(true);
     try {
-      if (!FirestoreSyncService.isCloudConnected() && !FirestoreSyncService.hasAuthenticatedCloudUser()) {
+      if (!SupabaseSyncService.isCloudConnected() && !SupabaseSyncService.hasAuthenticatedCloudUser()) {
         const connRes = await this.connectCloudSync({ reuseExistingIfAvailable: true, forceSelectAccount: false });
         if (!connRes.success) {
           return {
@@ -3369,14 +3369,14 @@ export const SyncService = {
           };
         }
       }
-      return await FirestoreSyncService.forcePushAllLocalDataToCloud();
+      return await SupabaseSyncService.forcePushAllLocalDataToCloud();
     } finally {
       notifySyncState(false);
     }
   },
 
   async disconnectCloudSync(): Promise<void> {
-    await FirestoreSyncService.disconnectGoogleAccount();
+    await SupabaseSyncService.disconnectGoogleAccount();
   },
 
   async loginWithGoogleCloud(options?: {
@@ -3385,7 +3385,7 @@ export const SyncService = {
     reuseExistingAccount?: boolean;
   }): Promise<LoginServerResult> {
     authTransitionCount++;
-    FirestoreSyncService.beginInteractiveAuth();
+    SupabaseSyncService.beginInteractiveAuth();
     ++authAttemptEpoch;
     const forceFlag = Boolean(options?.forceLogoutOtherDevice);
 
@@ -3393,9 +3393,9 @@ export const SyncService = {
     const prevUnified = getStoredUnifiedSession();
     if (prevUnified) {
       rememberRevokedLocalToken(prevUnified.session.sessionToken);
-      FirestoreSyncService.watchActiveSession(null);
+      SupabaseSyncService.watchActiveSession(null);
       clearStoredUnifiedSession();
-      void FirestoreSyncService.logoutFromCloud(prevUnified.session).catch(() => {});
+      void SupabaseSyncService.logoutFromCloud(prevUnified.session).catch(() => {});
       if (
         !prevUnified.session.sessionToken.startsWith('static-') &&
         !prevUnified.session.sessionToken.startsWith('cloud.')
@@ -3419,7 +3419,7 @@ export const SyncService = {
       // Khởi động nạp IndexedDB song song ngay trong lúc hộp thoại Google Popup đang mở (không await trước popup để tránh bị trình duyệt chặn)
       const storageInitTask = StorageService.init();
 
-      const authRes = await FirestoreSyncService.authenticateGooglePopup({
+      const authRes = await SupabaseSyncService.authenticateGooglePopup({
         forceSelectAccount: Boolean(options?.forceSelectAccount),
         reuseExistingIfAvailable: Boolean(options?.reuseExistingAccount || forceFlag),
         forceLogoutOtherDevice: forceFlag
@@ -3448,11 +3448,11 @@ export const SyncService = {
       const deviceId = getDeviceId();
       const deviceLabel = getDeviceLabel();
 
-      // 1. Ưu tiên cấp phiên tốc độ cao & khóa 1 thiết bị nguyên tử trên Cloud Firestore
+      // 1. Ưu tiên cấp phiên tốc độ cao & khóa 1 thiết bị nguyên tử trên Supabase Cloud
       const cloudAuthTimeoutMs = isLikelyMobileDevice() ? 25000 : 14000;
-      if (authRes.cloudReady && authRes.fbUser && !FirestoreSyncService.isQuotaExhausted()) {
+      if (authRes.cloudReady && authRes.fbUser && !SupabaseSyncService.isQuotaExhausted()) {
         const cloudAttemptStartMs = Date.now();
-        let cloudRes = await FirestoreSyncService.loginWithGoogleIdentityOnCloud(
+        let cloudRes = await SupabaseSyncService.loginWithGoogleIdentityOnCloud(
           authRes.fbUser,
           deviceId,
           deviceLabel,
@@ -3463,10 +3463,10 @@ export const SyncService = {
         if (
           !cloudRes.handled &&
           Date.now() - cloudAttemptStartMs < 8000 &&
-          !FirestoreSyncService.isQuotaExhausted() &&
+          !SupabaseSyncService.isQuotaExhausted() &&
           (typeof navigator === 'undefined' || navigator.onLine)
         ) {
-          cloudRes = await FirestoreSyncService.loginWithGoogleIdentityOnCloud(
+          cloudRes = await SupabaseSyncService.loginWithGoogleIdentityOnCloud(
             authRes.fbUser,
             deviceId,
             deviceLabel,
@@ -3482,7 +3482,7 @@ export const SyncService = {
           cloudRes.activeSession &&
           revokedLocalTokens.has(cloudRes.activeSession.sessionToken)
         ) {
-          cloudRes = await FirestoreSyncService.loginWithGoogleIdentityOnCloud(
+          cloudRes = await SupabaseSyncService.loginWithGoogleIdentityOnCloud(
             authRes.fbUser,
             deviceId,
             deviceLabel,
@@ -3494,7 +3494,7 @@ export const SyncService = {
         if (cloudRes.handled) {
           if (!cloudRes.success || !cloudRes.user || !cloudRes.session) {
             if (!cloudRes.conflict) {
-              await FirestoreSyncService.disconnectGoogleAccount().catch(() => {});
+              await SupabaseSyncService.disconnectGoogleAccount().catch(() => {});
             }
             return {
               success: false,
@@ -3515,8 +3515,8 @@ export const SyncService = {
             const prefKey = resolveDashboardPrefKey(cloudRes.user);
             setActiveDashboardPrefKey(prefKey);
             loadDashboardLayoutForUser(cloudRes.user);
-            FirestoreSyncService.watchDashboardPreferences(prefKey);
-            void FirestoreSyncService.syncDashboardPreferences(prefKey, { forcePull: true });
+            SupabaseSyncService.watchDashboardPreferences(prefKey);
+            void SupabaseSyncService.syncDashboardPreferences(prefKey, { forcePull: true });
           }
 
           const loginEntry = createLoginHistoryEntry({
@@ -3531,7 +3531,7 @@ export const SyncService = {
             replacedDeviceLabel: cloudRes.replacedSession?.deviceLabel
           });
           StorageService.appendLoginHistoryEntries([loginEntry]);
-          void FirestoreSyncService.recordLoginHistoryToCloud([loginEntry]);
+          void SupabaseSyncService.recordLoginHistoryToCloud([loginEntry]);
 
           try {
             authChannel?.postMessage({
@@ -3569,16 +3569,16 @@ export const SyncService = {
 
         // TUYỆT ĐỐI không hạ xuống máy chủ cục bộ /api hoặc static- khi đang online và Cloud không hết quota,
         // tránh trường hợp thiết bị thứ 2 vượt qua khóa phiên 1 thiết bị trên Cloud!
-        if ((typeof navigator === 'undefined' || navigator.onLine) && !FirestoreSyncService.isQuotaExhausted()) {
+        if ((typeof navigator === 'undefined' || navigator.onLine) && !SupabaseSyncService.isQuotaExhausted()) {
           return {
             success: false,
             message:
-              'Không thể xác minh trạng thái đăng nhập trên Cloud Firestore do mạng chậm hoặc gián đoạn. Vui lòng thử lại sau giây lát.'
+              'Không thể xác minh trạng thái đăng nhập trên Supabase Cloud do mạng chậm hoặc gián đoạn. Vui lòng thử lại sau giây lát.'
           };
         }
       }
 
-      // 2. Fallback qua máy chủ /api/auth/google-login (chỉ khi ngoại tuyến hoặc Cloud Firestore chạm hạn mức/giới hạn gói)
+      // 2. Fallback qua máy chủ /api/auth/google-login (chỉ khi ngoại tuyến hoặc Supabase Cloud chạm hạn mức/giới hạn gói)
       try {
         const localUsers = StorageService.getUsers();
         const attemptGoogleServerLogin = (forceOther: boolean) =>
@@ -3618,7 +3618,7 @@ export const SyncService = {
 
         if (!res.success || !res.user || !res.session) {
           if (!res.conflict) {
-            await FirestoreSyncService.disconnectGoogleAccount().catch(() => {});
+            await SupabaseSyncService.disconnectGoogleAccount().catch(() => {});
           }
           return {
             success: false,
@@ -3649,8 +3649,8 @@ export const SyncService = {
           replacedDeviceLabel: res.replacedSession?.deviceLabel
         });
         StorageService.appendLoginHistoryEntries([serverLoginEntry]);
-        if (authRes.fbUser && !FirestoreSyncService.isQuotaExhausted()) {
-          void FirestoreSyncService.recordLoginHistoryToCloud([serverLoginEntry]);
+        if (authRes.fbUser && !SupabaseSyncService.isQuotaExhausted()) {
+          void SupabaseSyncService.recordLoginHistoryToCloud([serverLoginEntry]);
         }
 
         if (Array.isArray(res.users) && res.users.length > 0) {
@@ -3679,10 +3679,10 @@ export const SyncService = {
         setTimeout(() => {
           if (
             authRes.fbUser &&
-            !FirestoreSyncService.isQuotaExhausted() &&
-            FirestoreSyncService.hasAuthenticatedCloudUser()
+            !SupabaseSyncService.isQuotaExhausted() &&
+            SupabaseSyncService.hasAuthenticatedCloudUser()
           ) {
-            void FirestoreSyncService.syncActiveSessionToCloudIfConnected(issuedServerSession)
+            void SupabaseSyncService.syncActiveSessionToCloudIfConnected(issuedServerSession)
               .catch(() => {})
               .finally(() => {
                 void reconcileInternal({ trigger: 'startup', forceManifestRefresh: true });
@@ -3708,7 +3708,7 @@ export const SyncService = {
           nowMs
         });
         if (!resolved.allowed) {
-          await FirestoreSyncService.disconnectGoogleAccount().catch(() => {});
+          await SupabaseSyncService.disconnectGoogleAccount().catch(() => {});
           return {
             success: false,
             message: resolved.message || 'Tài khoản Google này đang bị khóa truy cập.'
@@ -3781,12 +3781,12 @@ export const SyncService = {
           replacedDeviceLabel: prevStatic && prevStatic.deviceId !== deviceId ? prevStatic.deviceLabel : undefined
         });
         StorageService.appendLoginHistoryEntries([fallbackLoginEntry]);
-        if (authRes.fbUser && !FirestoreSyncService.isQuotaExhausted()) {
-          void FirestoreSyncService.recordLoginHistoryToCloud([fallbackLoginEntry]);
+        if (authRes.fbUser && !SupabaseSyncService.isQuotaExhausted()) {
+          void SupabaseSyncService.recordLoginHistoryToCloud([fallbackLoginEntry]);
         }
 
         setTimeout(() => {
-          if (!FirestoreSyncService.isQuotaExhausted()) {
+          if (!SupabaseSyncService.isQuotaExhausted()) {
             void reconcileInternal({ trigger: 'startup', forceManifestRefresh: true });
           }
         }, 120);
@@ -3799,7 +3799,7 @@ export const SyncService = {
         };
       }
     } finally {
-      FirestoreSyncService.endInteractiveAuth();
+      SupabaseSyncService.endInteractiveAuth();
       finishAuthTransition();
     }
   },
@@ -3826,12 +3826,12 @@ export const SyncService = {
     }
 
     const runResume = async (): Promise<LoginServerResult | null> => {
-      const hadPendingFlag = FirestoreSyncService.hasPendingGoogleRedirect();
+      const hadPendingFlag = SupabaseSyncService.hasPendingGoogleRedirect();
       setResumingRedirectState(hadPendingFlag);
       authTransitionCount++;
-      FirestoreSyncService.beginInteractiveAuth();
+      SupabaseSyncService.beginInteractiveAuth();
       try {
-        const redirectRes = await FirestoreSyncService.consumePendingGoogleRedirect();
+        const redirectRes = await SupabaseSyncService.consumePendingGoogleRedirect();
         if (!redirectRes.hasResult || !redirectRes.fbUser || !redirectRes.fbUser.email) {
           return null;
         }
@@ -3848,7 +3848,7 @@ export const SyncService = {
 
         const cloudAuthTimeoutMs = isLikelyMobileDevice() ? 25000 : 14000;
         const cloudAttemptStartMs = Date.now();
-        let cloudRes = await FirestoreSyncService.loginWithGoogleIdentityOnCloud(
+        let cloudRes = await SupabaseSyncService.loginWithGoogleIdentityOnCloud(
           fbUser,
           deviceId,
           deviceLabel,
@@ -3858,10 +3858,10 @@ export const SyncService = {
         if (
           !cloudRes.handled &&
           Date.now() - cloudAttemptStartMs < 8000 &&
-          !FirestoreSyncService.isQuotaExhausted() &&
+          !SupabaseSyncService.isQuotaExhausted() &&
           (typeof navigator === 'undefined' || navigator.onLine)
         ) {
-          cloudRes = await FirestoreSyncService.loginWithGoogleIdentityOnCloud(
+          cloudRes = await SupabaseSyncService.loginWithGoogleIdentityOnCloud(
             fbUser,
             deviceId,
             deviceLabel,
@@ -3876,7 +3876,7 @@ export const SyncService = {
         cloudRes.activeSession &&
         revokedLocalTokens.has(cloudRes.activeSession.sessionToken)
       ) {
-        cloudRes = await FirestoreSyncService.loginWithGoogleIdentityOnCloud(
+        cloudRes = await SupabaseSyncService.loginWithGoogleIdentityOnCloud(
           fbUser,
           deviceId,
           deviceLabel,
@@ -3888,7 +3888,7 @@ export const SyncService = {
       if (cloudRes.handled) {
         if (!cloudRes.success || !cloudRes.user || !cloudRes.session) {
           if (!cloudRes.conflict) {
-            await FirestoreSyncService.disconnectGoogleAccount().catch(() => {});
+            await SupabaseSyncService.disconnectGoogleAccount().catch(() => {});
           }
           return {
             success: false,
@@ -3918,7 +3918,7 @@ export const SyncService = {
           replacedDeviceLabel: cloudRes.replacedSession?.deviceLabel
         });
         StorageService.appendLoginHistoryEntries([redirectLoginEntry]);
-        void FirestoreSyncService.recordLoginHistoryToCloud([redirectLoginEntry]);
+        void SupabaseSyncService.recordLoginHistoryToCloud([redirectLoginEntry]);
 
         closeWebSocketCleanly();
 
@@ -3938,11 +3938,11 @@ export const SyncService = {
         };
       }
 
-      if ((typeof navigator === 'undefined' || navigator.onLine) && !FirestoreSyncService.isQuotaExhausted()) {
+      if ((typeof navigator === 'undefined' || navigator.onLine) && !SupabaseSyncService.isQuotaExhausted()) {
         return {
           success: false,
           message:
-            'Không thể xác minh trạng thái đăng nhập trên Cloud Firestore do mạng chậm hoặc gián đoạn. Vui lòng thử lại sau giây lát.'
+            'Không thể xác minh trạng thái đăng nhập trên Supabase Cloud do mạng chậm hoặc gián đoạn. Vui lòng thử lại sau giây lát.'
         };
       }
 
@@ -3991,8 +3991,8 @@ export const SyncService = {
             replacedDeviceLabel: res.replacedSession?.deviceLabel
           });
           StorageService.appendLoginHistoryEntries([redirectServerEntry]);
-          if (!FirestoreSyncService.isQuotaExhausted()) {
-            void FirestoreSyncService.recordLoginHistoryToCloud([redirectServerEntry]);
+          if (!SupabaseSyncService.isQuotaExhausted()) {
+            void SupabaseSyncService.recordLoginHistoryToCloud([redirectServerEntry]);
           }
           if (Array.isArray(res.users) && res.users.length > 0) {
             StorageService.applyRemoteMeta({ users: res.users });
@@ -4003,7 +4003,7 @@ export const SyncService = {
           connectWebSocket(true);
           sendWsAuthCheck();
           setTimeout(() => {
-            void FirestoreSyncService.syncActiveSessionToCloudIfConnected(res.session!)
+            void SupabaseSyncService.syncActiveSessionToCloudIfConnected(res.session!)
               .catch(() => {})
               .finally(() => {
                 void reconcileInternal({ trigger: 'startup', forceManifestRefresh: true });
@@ -4031,7 +4031,7 @@ export const SyncService = {
           nowMs: Date.now()
         });
         if (!resolved.allowed) {
-          await FirestoreSyncService.disconnectGoogleAccount().catch(() => {});
+          await SupabaseSyncService.disconnectGoogleAccount().catch(() => {});
           return {
             success: false,
             message: resolved.message || 'Tài khoản Google này đang bị khóa truy cập.'
@@ -4072,7 +4072,7 @@ export const SyncService = {
         };
       }
       } finally {
-        FirestoreSyncService.endInteractiveAuth();
+        SupabaseSyncService.endInteractiveAuth();
         finishAuthTransition();
         setResumingRedirectState(false);
         pendingRedirectResumePromise = null;
@@ -4085,14 +4085,14 @@ export const SyncService = {
 
   async requestLogoutOtherDeviceWithGoogle(): Promise<{ success: boolean; message: string }> {
     authTransitionCount++;
-    FirestoreSyncService.beginInteractiveAuth();
+    SupabaseSyncService.beginInteractiveAuth();
     const deviceId = getDeviceId();
     const deviceLabel = getDeviceLabel();
 
     try {
-      let fbUser = FirestoreSyncService.getCurrentFirebaseUser();
+      let fbUser = SupabaseSyncService.getCurrentFirebaseUser();
       if (!fbUser || !fbUser.email) {
-        const authRes = await FirestoreSyncService.authenticateGooglePopup({
+        const authRes = await SupabaseSyncService.authenticateGooglePopup({
           forceSelectAccount: true,
           reuseExistingIfAvailable: false
         });
@@ -4114,7 +4114,7 @@ export const SyncService = {
         };
       }
 
-      const cloudRes = await FirestoreSyncService.requestLogoutOtherDeviceByGoogleWithCloud(
+      const cloudRes = await SupabaseSyncService.requestLogoutOtherDeviceByGoogleWithCloud(
         fbUser,
         deviceLabel
       );
@@ -4163,7 +4163,7 @@ export const SyncService = {
         message: 'Không thể kết nối để đăng xuất thiết bị kia. Bạn có thể nhấn trực tiếp "Đăng xuất thiết bị kia & Tiếp tục".'
       };
     } finally {
-      FirestoreSyncService.endInteractiveAuth();
+      SupabaseSyncService.endInteractiveAuth();
       finishAuthTransition();
     }
   },
@@ -4217,9 +4217,9 @@ export const SyncService = {
       const prevUnified = getStoredUnifiedSession();
       if (prevUnified) {
         rememberRevokedLocalToken(prevUnified.session.sessionToken);
-        FirestoreSyncService.watchActiveSession(null);
+        SupabaseSyncService.watchActiveSession(null);
         clearStoredUnifiedSession();
-        void FirestoreSyncService.logoutFromCloud(prevUnified.session).catch(() => {});
+        void SupabaseSyncService.logoutFromCloud(prevUnified.session).catch(() => {});
         if (
           !prevUnified.session.sessionToken.startsWith('static-') &&
           !prevUnified.session.sessionToken.startsWith('cloud.')
@@ -4327,18 +4327,18 @@ export const SyncService = {
         }
       }
 
-      if (!preferLocalOnly && !FirestoreSyncService.isQuotaExhausted()) {
-        await FirestoreSyncService.ensureReadyForAuth(1800);
+      if (!preferLocalOnly && !SupabaseSyncService.isQuotaExhausted()) {
+        await SupabaseSyncService.ensureReadyForAuth(1800);
       }
 
-      // Ưu tiên Cloud Firestore nếu thiết bị có phiên Google Đám mây hợp lệ và Cloud không bị giới hạn; nếu lỗi tự động chuyển tiếp xuống /api/auth/login
+      // Ưu tiên Supabase Cloud nếu thiết bị có phiên Google Đám mây hợp lệ và Cloud không bị giới hạn; nếu lỗi tự động chuyển tiếp xuống /api/auth/login
       if (
         !preferLocalOnly &&
-        !FirestoreSyncService.isQuotaExhausted() &&
-        FirestoreSyncService.canAttemptCloudAuth()
+        !SupabaseSyncService.isQuotaExhausted() &&
+        SupabaseSyncService.canAttemptCloudAuth()
       ) {
         try {
-          let cloudRes = await FirestoreSyncService.loginWithCloud(
+          let cloudRes = await SupabaseSyncService.loginWithCloud(
             cleanUsername,
             password,
             deviceId,
@@ -4352,7 +4352,7 @@ export const SyncService = {
             cloudRes.activeSession &&
             revokedLocalTokens.has(cloudRes.activeSession.sessionToken)
           ) {
-            cloudRes = await FirestoreSyncService.loginWithCloud(
+            cloudRes = await SupabaseSyncService.loginWithCloud(
               cleanUsername,
               password,
               deviceId,
@@ -4384,12 +4384,12 @@ export const SyncService = {
               deviceLabel: cloudRes.session.deviceLabel,
               loginAt: cloudRes.session.loginAt,
               loginAtMs: Date.parse(cloudRes.session.loginAt) || cloudRes.session.issuedAtMs || Date.now(),
-              authUid: FirestoreSyncService.getCurrentFirebaseUser()?.uid || cloudRes.user.authUid || undefined,
+              authUid: SupabaseSyncService.getCurrentFirebaseUser()?.uid || cloudRes.user.authUid || undefined,
               method: 'account' as LoginHistoryMethod,
               replacedDeviceLabel: cloudRes.replacedSession?.deviceLabel
             });
             StorageService.appendLoginHistoryEntries([accountCloudEntry]);
-            void FirestoreSyncService.recordLoginHistoryToCloud([accountCloudEntry]);
+            void SupabaseSyncService.recordLoginHistoryToCloud([accountCloudEntry]);
 
             try {
               authChannel?.postMessage({
@@ -4468,7 +4468,7 @@ export const SyncService = {
           !res.conflict &&
           Boolean(res.message) &&
           res.message.toLowerCase().includes('không tồn tại');
-        const cloudDisconnected = !FirestoreSyncService.isCloudConnected();
+        const cloudDisconnected = !SupabaseSyncService.isCloudConnected();
 
         if (isNotFoundErr && cloudDisconnected) {
           return {
@@ -4531,7 +4531,7 @@ export const SyncService = {
       if (!matched) {
         return {
           success: false,
-          needsCloudConnect: !FirestoreSyncService.isCloudConnected(),
+          needsCloudConnect: !SupabaseSyncService.isCloudConnected(),
           message: `Tài khoản "${cleanUsername}" chưa có trên trình duyệt Chrome này. Hãy nhấn "Kết nối Đám mây & Đăng nhập ngay" bên dưới để tải danh sách tài khoản từ đám mây về máy tính!`
         };
       }
@@ -4632,12 +4632,12 @@ export const SyncService = {
 
     try {
       await StorageService.init();
-      if (!FirestoreSyncService.isQuotaExhausted()) {
-        await FirestoreSyncService.ensureReadyForAuth(1800);
+      if (!SupabaseSyncService.isQuotaExhausted()) {
+        await SupabaseSyncService.ensureReadyForAuth(1800);
       }
 
-      if (!FirestoreSyncService.isQuotaExhausted() && FirestoreSyncService.canAttemptCloudAuth()) {
-        const cloudRes = await FirestoreSyncService.requestLogoutOtherDeviceWithCloud(
+      if (!SupabaseSyncService.isQuotaExhausted() && SupabaseSyncService.canAttemptCloudAuth()) {
+        const cloudRes = await SupabaseSyncService.requestLogoutOtherDeviceWithCloud(
           username,
           password,
           deviceLabel
@@ -4648,7 +4648,7 @@ export const SyncService = {
             const targetKey = resolveConsistentSessionKey({
               user: matchedCloud,
               fallbackKey: username,
-              firebaseEmail: FirestoreSyncService.getCurrentFirebaseUser()?.email
+              firebaseEmail: SupabaseSyncService.getCurrentFirebaseUser()?.email
             });
             const current = getStoredUnifiedSession();
             if (current && isSameSessionAccount(current, { userKey: targetKey, userId: matchedCloud?.id, username: matchedCloud?.username || username })) {
@@ -4773,8 +4773,8 @@ export const SyncService = {
 
     authTransitionCount++;
     try {
-      if (FirestoreSyncService.isCloudConnected()) {
-        const cloudRes = await FirestoreSyncService.forceLogoutOthersKeepCurrentWithCloud(current);
+      if (SupabaseSyncService.isCloudConnected()) {
+        const cloudRes = await SupabaseSyncService.forceLogoutOthersKeepCurrentWithCloud(current);
         if (cloudRes.handled) {
           if (cloudRes.success && cloudRes.session) {
             saveStoredUnifiedSession({
@@ -4892,7 +4892,7 @@ export const SyncService = {
     if (current?.session.sessionToken) {
       rememberRevokedLocalToken(current.session.sessionToken);
     }
-    FirestoreSyncService.watchActiveSession(null);
+    SupabaseSyncService.watchActiveSession(null);
     closeWebSocketCleanly();
     clearStoredUnifiedSession();
     clearBrowserAuthCookiesAndArtifacts(current?.session.userKey);
@@ -4913,7 +4913,7 @@ export const SyncService = {
         if (current) {
           // Giải phóng khóa phiên trên Cloud Firestore TRƯỚC khi signOut Firebase Auth để đảm bảo quyền ghi hợp lệ
           await Promise.race([
-            FirestoreSyncService.logoutFromCloud(current.session),
+            SupabaseSyncService.logoutFromCloud(current.session),
             new Promise<void>((resolve) => setTimeout(resolve, 1200))
           ]);
 
@@ -4946,7 +4946,7 @@ export const SyncService = {
 
         // Luôn đăng xuất hoàn toàn tài khoản Google khỏi Firebase Auth nếu người dùng chưa bấm phiên đăng nhập mới
         if (authAttemptEpoch === logoutEpoch) {
-          await FirestoreSyncService.disconnectGoogleAccount().catch(() => {});
+          await SupabaseSyncService.disconnectGoogleAccount().catch(() => {});
         }
       } finally {
         finishAuthTransition();
@@ -4976,7 +4976,7 @@ export const SyncService = {
       clearBrowserAuthCookiesAndArtifacts();
 
       if (authAttemptEpoch >= resetEpoch) {
-        await FirestoreSyncService.disconnectGoogleAccount().catch(() => {});
+        await SupabaseSyncService.disconnectGoogleAccount().catch(() => {});
       }
 
       return {
@@ -5021,13 +5021,13 @@ export const SyncService = {
 
   getSyncProgress(): SyncTransferProgress {
     return mergeSyncTransferProgress(
-      FirestoreSyncService.getTransferProgress(),
+      SupabaseSyncService.getTransferProgress(),
       localTransferTracker.getSnapshot()
     );
   },
 
   subscribeSyncProgress(listener: (progress: SyncTransferProgress) => void): () => void {
-    let latestCloud = FirestoreSyncService.getTransferProgress();
+    let latestCloud = SupabaseSyncService.getTransferProgress();
     let latestLocal = localTransferTracker.getSnapshot();
     const emitMerged = () => {
       try {
@@ -5036,7 +5036,7 @@ export const SyncService = {
         // ignore
       }
     };
-    const unsubCloud = FirestoreSyncService.subscribeTransferProgress((p) => {
+    const unsubCloud = SupabaseSyncService.subscribeTransferProgress((p) => {
       latestCloud = p;
       emitMerged();
     });
@@ -5110,7 +5110,7 @@ export const SyncService = {
         message: 'Chỉ tài khoản Quản trị viên (Admin) mới được phép xem lịch sử đăng nhập của tất cả người dùng.'
       };
     }
-    const res = await FirestoreSyncService.fetchAllUsersLoginHistoryFromCloud(actor);
+    const res = await SupabaseSyncService.fetchAllUsersLoginHistoryFromCloud(actor);
     return {
       ...res,
       entries: enrichLoginHistoryEntriesWithUsers(res.entries, StorageService.getUsers())
@@ -5137,10 +5137,10 @@ export const SyncService = {
     }
 
     if (
-      !FirestoreSyncService.isConnectionPaused() &&
-      (FirestoreSyncService.isCloudConnected() || FirestoreSyncService.hasAuthenticatedCloudUser())
+      !SupabaseSyncService.isConnectionPaused() &&
+      (SupabaseSyncService.isCloudConnected() || SupabaseSyncService.hasAuthenticatedCloudUser())
     ) {
-      await FirestoreSyncService.syncDashboardPreferences(prefKey, { pushConfig: config });
+      await SupabaseSyncService.syncDashboardPreferences(prefKey, { pushConfig: config });
       return;
     }
 
@@ -5184,11 +5184,11 @@ export const SyncService = {
       (!isDefaultDashboardLayout(loaded.config) && (Number(loaded.config.updatedAt) || 0) > 0);
 
     if (
-      !FirestoreSyncService.isConnectionPaused() &&
-      (FirestoreSyncService.isCloudConnected() || FirestoreSyncService.hasAuthenticatedCloudUser())
+      !SupabaseSyncService.isConnectionPaused() &&
+      (SupabaseSyncService.isCloudConnected() || SupabaseSyncService.hasAuthenticatedCloudUser())
     ) {
-      FirestoreSyncService.watchDashboardPreferences(prefKey);
-      await FirestoreSyncService.syncDashboardPreferences(prefKey, { forcePull: true });
+      SupabaseSyncService.watchDashboardPreferences(prefKey);
+      await SupabaseSyncService.syncDashboardPreferences(prefKey, { forcePull: true });
       return;
     }
 

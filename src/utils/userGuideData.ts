@@ -135,7 +135,7 @@ const GUIDE_SECTIONS_VI: UserGuideSection[] = [
       {
         title: 'Theo dõi chỉ số tồn kho thời gian thực',
         description:
-          'Các thẻ KPI tự động tính toán lại ngay sau mỗi lần lập phiếu nhập, lập phiếu xuất, chỉnh sửa số liệu hoặc đồng bộ dữ liệu mới từ Cloud Firestore.'
+          'Các thẻ KPI tự động tính toán lại ngay sau mỗi lần lập phiếu nhập, lập phiếu xuất, chỉnh sửa số liệu hoặc đồng bộ dữ liệu mới từ Supabase Cloud.'
       },
       {
         title: 'Thao tác điều hướng nhanh từ banner đầu trang',
@@ -265,7 +265,7 @@ const GUIDE_SECTIONS_VI: UserGuideSection[] = [
       {
         title: 'Đính kèm & Xem trực tiếp file PDF biên bản (tối đa 25MB)',
         description:
-          'Tải lên file biên bản hiện trường định dạng .pdf (tối đa 25MB). File PDF được đồng bộ lên Cloud Firestore để các thiết bị khác có thể bấm xem hoặc tải về ngay trong ứng dụng.'
+          'Tải lên file biên bản hiện trường định dạng .pdf (tối đa 25MB). File PDF được đồng bộ lên Supabase Cloud để các thiết bị khác có thể bấm xem hoặc tải về ngay trong ứng dụng.'
       },
       {
         title: 'Lọc theo dõi & Xuất danh sách OSD ra Excel',
@@ -343,7 +343,7 @@ const GUIDE_SECTIONS_VI: UserGuideSection[] = [
     chapter: '08',
     title: 'Đồng Bộ Cloud, Chế Độ Offline & Kiểm Soát Lưu Lượng',
     summary:
-      'Hệ thống mặc định tự động đồng bộ hai chiều thời gian thực qua Google Cloud Firestore khi có thay đổi dữ liệu, đồng thời cho phép người dùng chủ động Bật / Tắt (Tạm dừng) bất kỳ lúc nào.',
+      'Hệ thống mặc định tự động đồng bộ hai chiều thời gian thực qua Supabase Cloud khi có thay đổi dữ liệu, đồng thời cho phép người dùng chủ động Bật / Tắt (Tạm dừng) bất kỳ lúc nào.',
     audienceLabel: 'Tất cả người dùng',
     steps: [
       {
@@ -456,7 +456,7 @@ const GUIDE_SECTIONS_EN: UserGuideSection[] = [
       {
         title: 'Monitor real-time stock metrics',
         description:
-          'All KPI cards recalculate automatically after every inbound receipt, outbound issue, edit, or Cloud Firestore synchronization.'
+          'All KPI cards recalculate automatically after every inbound receipt, outbound issue, edit, or Supabase Cloud synchronization.'
       },
       {
         title: 'Use quick action shortcuts on the welcome banner',
@@ -576,7 +576,7 @@ const GUIDE_SECTIONS_EN: UserGuideSection[] = [
       {
         title: 'Attach & preview PDF inspection reports (up to 25MB)',
         description:
-          'Upload a .pdf inspection report synced via Cloud Firestore so authorized users can view or download it from any device.'
+          'Upload a .pdf inspection report synced via Supabase Cloud so authorized users can view or download it from any device.'
       }
     ]
   },
@@ -649,13 +649,13 @@ const GUIDE_SECTIONS_EN: UserGuideSection[] = [
     chapter: '08',
     title: 'Cloud Sync, Offline Safety & Traffic Control',
     summary:
-      'Auto-syncs changes in real time via Google Cloud Firestore by default, with instant manual Pause/Resume control on the top bar to manage daily sync quota.',
+      'Auto-syncs changes in real time via Supabase Cloud by default, with instant manual Pause/Resume control on the top bar to manage daily sync quota.',
     audienceLabel: 'All Users',
     steps: [
       {
         title: 'Real-time auto-sync with transfer size indicator',
         description:
-          'Data edits save locally to IndexedDB first and sync automatically to Cloud Firestore. Active transfers display live total bytes (KB/MB) on the Cloud Sync button.'
+          'Data edits save locally to IndexedDB first and sync automatically to Supabase Cloud. Active transfers display live total bytes (KB/MB) on the Cloud Sync button.'
       },
       {
         title: 'Toggle Cloud Sync ON/OFF at any time',

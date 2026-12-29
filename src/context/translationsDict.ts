@@ -46,11 +46,11 @@ export const COMPREHENSIVE_UI_PHRASES_EN: Record<string, string> = {
   'Kho Cát Lái, Cảng Phú Mỹ...': 'Cat Lai, Phu My Ports...',
   'Khác': 'Other',
   'Tài khoản chưa được phân quyền thao tác kho nào': 'No warehouses assigned to this account yet',
-  'Chưa tải được dữ liệu kho từ Cloud Firestore': 'Warehouse data not yet loaded from Cloud Firestore',
+  'Chưa tải được dữ liệu kho từ Supabase Cloud': 'Warehouse data not yet loaded from Supabase Cloud',
   'Vui lòng liên hệ Quản trị viên (Admin) để cấp quyền truy cập cho các kho bãi bạn phụ trách trong mục Quản Lý Người Dùng.':
     'Please contact the Administrator (Admin) to grant access to your assigned warehouses in User Management.',
-  'Vui lòng nhấn nút "Đồng Bộ Cloud" trên thanh tiêu đề để tải danh mục kho và dữ liệu mới nhất từ Cloud Firestore.':
-    'Please click the "Cloud Sync" button in the top bar to load warehouses and the latest data from Cloud Firestore.',
+  'Vui lòng nhấn nút "Đồng Bộ Cloud" trên thanh tiêu đề để tải danh mục kho và dữ liệu mới nhất từ Supabase Cloud.':
+    'Please click the "Cloud Sync" button in the top bar to load warehouses and the latest data from Supabase Cloud.',
   'Vui lòng nhấn nút "Đồng Bộ Cloud" trên thanh tiêu đề để tải danh mục kho và phiếu nhập kho mới nhất.':
     'Please click the "Cloud Sync" button in the top bar to load warehouses and the latest inbound receipts.',
   'Vui lòng nhấn nút "Đồng Bộ Cloud" trên thanh tiêu đề để tải danh mục kho và phiếu xuất kho mới nhất.':
@@ -74,9 +74,9 @@ export const COMPREHENSIVE_UI_PHRASES_EN: Record<string, string> = {
   'Đóng danh mục': 'Close menu',
   'Đăng Xuất Phiên Thiết Bị': 'Sign Out This Device Session',
   'Mới': 'New',
-  'Cloud tạm dừng (Spark)': 'Cloud Paused (Spark)',
-  'Cloud Firestore tạm dừng (Gói Spark):': 'Cloud Firestore Paused (Spark Plan):',
-  'Lỗi Cloud Firestore:': 'Cloud Firestore Error:',
+  'Supabase tạm dừng': 'Supabase Paused',
+  'Supabase Cloud tạm dừng:': 'Supabase Cloud Paused:',
+  'Lỗi Supabase Cloud:': 'Supabase Cloud Error:',
   'Đóng thông báo': 'Dismiss notification',
 
   // ===== MGMER MANAGEMENT =====
@@ -760,11 +760,11 @@ export const COMPREHENSIVE_UI_PHRASES_EN: Record<string, string> = {
   'Thêm Người Sử Dụng Mới': 'Add New User',
   'Thêm Tài Khoản Google': 'Add Google Account',
   'Thêm Tài Khoản Google Mới': 'Add New Google Account',
-  'Trạng thái Cloud Firestore:': 'Cloud Firestore Status:',
+  'Trạng thái Supabase Cloud:': 'Supabase Cloud Status:',
   '. Mọi tài khoản tạo mới hoặc cập nhật phân quyền sẽ tự động đồng bộ tức thì sang tất cả thiết bị khác.':
     '. Any new account or permission update will automatically sync across all devices in real time.',
-  'Hệ thống tự động kích hoạt kết nối Google Cloud Firestore. Dữ liệu tài khoản và kho bãi được bảo toàn tại thiết bị. Sử dụng nút “Đồng Bộ Cloud” trên thanh tiêu đề để đồng bộ phần thay đổi.':
-    'Google Cloud Firestore sync is enabled automatically. Account and warehouse data are preserved locally. Use the "Cloud Sync" button in the top bar to sync changes.',
+  'Hệ thống tự động kích hoạt kết nối Supabase Cloud. Dữ liệu tài khoản và kho bãi được bảo toàn tại thiết bị. Sử dụng nút “Đồng Bộ Cloud” trên thanh tiêu đề để đồng bộ phần thay đổi.':
+    'Supabase Cloud sync is enabled automatically. Account and warehouse data are preserved locally. Use the "Cloud Sync" button in the top bar to sync changes.',
   'Tài khoản Google (Email)': 'Google Account (Email)',
   'Tài Khoản Google (Email)': 'Google Account (Email)',
   'Vai Trò': 'Role',
@@ -824,11 +824,11 @@ export const COMPREHENSIVE_UI_PHRASES_EN: Record<string, string> = {
     'Cannot lock the primary Administrator account (voduongphu@gmail.com)!',
   'Không thể xóa tài khoản Quản trị viên chính Võ Dương Phú!':
     'Cannot delete the primary Administrator account!',
-  'Đã xóa và cập nhật đồng bộ lên Cloud Firestore thành công.':
-    'Deleted and synced to Cloud Firestore successfully.',
+  'Đã xóa và cập nhật đồng bộ lên Supabase Cloud thành công.':
+    'Deleted and synced to Supabase Cloud successfully.',
   'Không thể xóa tài khoản này.': 'Unable to delete this account.',
   'Lỗi khi tạo người dùng': 'Error creating user account',
-  'Lỗi kết nối Cloud Firestore': 'Cloud Firestore connection error',
+  'Lỗi kết nối Supabase Cloud': 'Supabase Cloud connection error',
   'Xác Nhận Xóa Tài Khoản Google': 'Confirm Delete Google Account',
   'Tài khoản này sẽ bị xóa khỏi danh sách phân quyền của hệ thống. Bạn có chắc chắn muốn xóa không?':
     'This account will be removed from the system\'s authorized user list. Are you sure you want to delete it?',
@@ -851,7 +851,7 @@ export const COMPREHENSIVE_UI_PHRASES_EN: Record<string, string> = {
   'Trạng Thái Phiên': 'Session Status',
   'Chuyển phiên thiết bị': 'Switched Device Session',
   'Đăng nhập thành công': 'Signed In Successfully',
-  'Đang tải lịch sử đăng nhập từ Cloud Firestore...': 'Loading login history from Cloud Firestore...',
+  'Đang tải lịch sử đăng nhập từ Supabase Cloud...': 'Loading login history from Supabase Cloud...',
   'Chưa có bản ghi lịch sử đăng nhập nào phù hợp với bộ lọc hiện tại.':
     'No login history entries match the current filters.',
   'lượt đăng nhập': 'login records',
@@ -1122,7 +1122,7 @@ export const COMPREHENSIVE_UI_PHRASES_EN: Record<string, string> = {
   'Đã có trong phiếu nhập:': 'Already in inbound receipt:',
   'Đã chọn trong phiếu xuất:': 'Selected in outbound issue:',
   'Đang chọn vật tư cho': 'Selecting material for',
-  'Hết hạn mức Cloud Firestore trong ngày': 'Daily Cloud Firestore Quota Exceeded',
+  'Supabase Cloud tạm vượt giới hạn yêu cầu': 'Supabase Cloud Rate Limit Reached',
   'Tải File Excel Mẫu (Danh mục vật tư)': 'Download Sample Excel (Materials Catalog)',
   'Tải File Excel Mẫu (Nhập kho)': 'Download Sample Excel (Inbound)',
   'Tải File Excel Mẫu (Xuất kho)': 'Download Sample Excel (Outbound)',
@@ -1565,20 +1565,20 @@ export const SYSTEM_UI_PATTERN_RULES_EN: SystemUiPatternRule[] = [
     replace: (_, email, name) => `Google Email "${email}" already belongs to user "${name}".`
   },
   {
-    pattern: /^Đã tạo tài khoản Google\s+"(.+?)"\s*\((.+?)\)\. Đang đồng bộ lên Cloud Firestore\.\.\.$/i,
-    replace: (_, email, name) => `Created Google account "${email}" (${name}). Syncing to Cloud Firestore...`
+    pattern: /^Đã tạo tài khoản Google\s+"(.+?)"\s*\((.+?)\)\. Đang đồng bộ lên Supabase Cloud\.\.\.$/i,
+    replace: (_, email, name) => `Created Google account "${email}" (${name}). Syncing to Supabase Cloud...`
   },
   {
-    pattern: /^Đã cấp quyền và đồng bộ tài khoản\s+"(.+?)"\s+lên Cloud Firestore thành công!$/i,
-    replace: (_, email) => `Authorized and synced account "${email}" to Cloud Firestore successfully!`
+    pattern: /^Đã cấp quyền và đồng bộ tài khoản\s+"(.+?)"\s+lên Supabase Cloud thành công!$/i,
+    replace: (_, email) => `Authorized and synced account "${email}" to Supabase Cloud successfully!`
   },
   {
     pattern: /^Đã cập nhật phân quyền cho\s+"(.+?)"\. Đang đồng bộ Cloud\.\.\.$/i,
     replace: (_, name) => `Updated permissions for "${name}". Syncing to Cloud...`
   },
   {
-    pattern: /^Đã đồng bộ cập nhật tài khoản\s+"(.+?)"\s+lên Cloud Firestore thành công!$/i,
-    replace: (_, email) => `Synced updates for "${email}" to Cloud Firestore successfully!`
+    pattern: /^Đã đồng bộ cập nhật tài khoản\s+"(.+?)"\s+lên Supabase Cloud thành công!$/i,
+    replace: (_, email) => `Synced updates for "${email}" to Supabase Cloud successfully!`
   },
   {
     pattern: /^Đã mở khóa cho phép\s+"(.+?)"\s+đăng nhập Google\.?$/i,
@@ -1928,20 +1928,20 @@ export const SYSTEM_UI_PATTERN_RULES_EN: SystemUiPatternRule[] = [
         enReason = 'Device is offline (no Internet connection)';
       } else if (r.includes('> 2 phút') || r.includes('quá thời gian chờ')) {
         enReason = 'Connection/sync timed out (> 2 minutes) due to slow mobile network or unreachable Cloud server';
-      } else if (r.includes('spark') || r.includes('blaze') || r.includes('thanh toán')) {
-        enReason = 'Firebase project is on the Spark plan or Cloud Firestore Blaze billing is disabled';
-      } else if (r.includes('hạn mức') || r.includes('quota')) {
-        enReason = 'Daily free Cloud Firestore read/write quota exceeded';
+      } else if (r.includes('paused') || r.includes('tạm dừng') || r.includes('supabase')) {
+        enReason = 'Supabase project is paused or temporarily unreachable';
+      } else if (r.includes('hạn mức') || r.includes('quota') || r.includes('tần suất')) {
+        enReason = 'Supabase Cloud request rate limit reached';
       } else if (r.includes('chặn cửa sổ')) {
         enReason = 'Device browser blocked the Google authentication popup';
       } else if (r.includes('hết hạn') || r.includes('đăng nhập lại')) {
-        enReason = 'Google authentication session expired; please sign in again';
-      } else if (r.includes('quyền') || r.includes('thu hồi')) {
-        enReason = 'Google account lacks permission or Cloud access was revoked';
+        enReason = 'Supabase Google authentication session expired; please sign in again';
+      } else if (r.includes('quyền') || r.includes('thu hồi') || r.includes('rls')) {
+        enReason = 'Google account lacks permission or Supabase RLS access was revoked';
       } else if (r.includes('mạng di động') || r.includes('chập chờn')) {
-        enReason = 'Weak or unstable mobile network; unable to reach Google Cloud server';
+        enReason = 'Weak or unstable mobile network; unable to reach Supabase Cloud server';
       } else if (/[À-ỹà-ỹĐđ]/.test(enReason)) {
-        enReason = 'Unable to connect to Google Cloud Firestore server';
+        enReason = 'Unable to connect to Supabase Cloud server';
       }
       return `Paused Cloud sync due to: ${enReason}. Click "Cloud Sync" to manually reconnect.`;
     }

@@ -1172,7 +1172,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({ onNavigate
             <div className="font-bold text-sm text-amber-900">
               {stats.hasSystemWarehouses
                 ? t('Tài khoản chưa được phân quyền thao tác kho nào')
-                : t('Chưa tải được dữ liệu kho từ Cloud Firestore')}
+                : t('Chưa tải được dữ liệu kho từ Supabase Cloud')}
             </div>
             <p className="mt-1 text-amber-800 leading-relaxed">
               {stats.hasSystemWarehouses
@@ -1180,7 +1180,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({ onNavigate
                     'Vui lòng liên hệ Quản trị viên (Admin) để cấp quyền truy cập cho các kho bãi bạn phụ trách trong mục Quản Lý Người Dùng.'
                   )
                 : t(
-                    'Vui lòng nhấn nút "Đồng Bộ Cloud" trên thanh tiêu đề để tải danh mục kho và dữ liệu mới nhất từ Cloud Firestore.'
+                    'Vui lòng nhấn nút "Đồng Bộ Cloud" trên thanh tiêu đề để tải danh mục kho và dữ liệu mới nhất từ Supabase Cloud.'
                   )}
             </p>
           </div>

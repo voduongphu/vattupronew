@@ -527,7 +527,7 @@ export const InventoryIntegrityModal: React.FC<InventoryIntegrityModalProps> = (
 
       await StorageService.flush();
 
-      // Immediately push created adjustment vouchers to Cloud Firestore so mobile & desktop stay in sync
+      // Immediately push created adjustment vouchers to Supabase Cloud so mobile & desktop stay in sync
       let cloudSynced = false;
       let syncDetail: string | undefined;
       try {
@@ -542,7 +542,7 @@ export const InventoryIntegrityModal: React.FC<InventoryIntegrityModalProps> = (
         cloudSynced = false;
         syncDetail =
           err?.message ||
-          'Đã lưu trên thiết bị này nhưng chưa đẩy ngay lên Cloud Firestore.';
+          'Đã lưu trên thiết bị này nhưng chưa đẩy ngay lên Supabase Cloud.';
       }
 
       userClearedSelectionRef.current = true;
@@ -807,7 +807,7 @@ export const InventoryIntegrityModal: React.FC<InventoryIntegrityModalProps> = (
                 </div>
                 <span className="text-[10px] text-slate-500 block mt-0.5 truncate">
                   {isCloudConnected
-                    ? 'Cloud Firestore đã kết nối'
+                    ? 'Supabase Cloud đã kết nối'
                     : isCloudPaused
                       ? 'Cloud đang tạm dừng'
                       : 'Đồng bộ qua PN-DC / PX-DC'}
@@ -852,7 +852,7 @@ export const InventoryIntegrityModal: React.FC<InventoryIntegrityModalProps> = (
                   {successResult.cloudSynced ? (
                     <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
                       <Cloud className="w-3.5 h-3.5" />
-                      <span>Đã đồng bộ ngay lên Cloud Firestore.</span>
+                      <span>Đã đồng bộ ngay lên Supabase Cloud.</span>
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-1 text-amber-800 font-medium">

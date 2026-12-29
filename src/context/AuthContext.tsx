@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import { User, ActiveUserSession } from '../types/inventory';
 import { StorageService } from '../services/storage';
 import { SyncService, SessionInvalidationInfo } from '../services/syncService';
-import type { CloudSyncSnapshotState } from '../services/firestoreSync';
+import type { CloudSyncSnapshotState } from '../services/supabaseSync';
 import {
   normUserKey,
   isBootstrappedAdminUser,
