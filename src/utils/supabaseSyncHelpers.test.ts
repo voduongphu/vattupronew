@@ -13,7 +13,12 @@ import {
   hasOAuthCallbackParams,
   parseOAuthCallbackParams,
   extractPublicSupabaseRuntimeConfig,
-  injectRuntimeConfigIntoHtml
+  injectRuntimeConfigIntoHtml,
+  getSupabaseRequestTimeoutMs,
+  createFetchWithTimeout,
+  isRetryableSupabaseError,
+  buildReceiptDocIdBatches,
+  estimateCompactPayloadBytes
 } from './supabaseSyncHelpers';
 
 test('normalizeSupabaseConfig validates real URLs and rejects empty or placeholder values', () => {
@@ -252,3 +257,76 @@ test('injectRuntimeConfigIntoHtml injects escaped runtime config before </head>'
   assert.ok(!out.includes('</script>test'));
   assert.ok(out.includes('\\u003c/script\\u003etest'));
 });
+
+test('getSupabaseRequestTimeoutMs gives mobile networks a longer per-request timeout', () => {
+  assert.ok(getSupabaseRequestTimeoutMs(true) >= 20_000);
+  assert.ok(getSupabaseRequestTimeoutMs(false) >= 15_000);
+  assert.ok(getSupabaseRequestTimeoutMs(true) > getSupabaseRequestTimeoutMs(false));
+});
+
+test('createFetchWithTimeout aborts stalled requests and forwards caller abort signal', async () => {
+  const hangingFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+    new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => {
+        reject((init.signal as any)?.reason || new Error('Aborted'));
+      });
+    })) as typeof fetch;
+
+  const timedFetch = createFetchWithTimeout(hangingFetch, 1000);
+  const caller = new AbortController();
+  const promise = timedFetch('https://example.supabase.co/rest/v1/test', { signal: caller.signal });
+  caller.abort(new Error('Caller aborted'));
+  await assert.rejects(promise, /Caller aborted/);
+
+  const okFetch = (async () => new Response('ok', { status: 200 })) as typeof fetch;
+  const wrappedOk = createFetchWithTimeout(okFetch, 2000);
+  const resp = await wrappedOk('https://example.supabase.co/rest/v1/test');
+  assert.equal(resp.status, 200);
+});
+
+test('isRetryableSupabaseError retries transient/network/5xx errors and skips permanent client errors', () => {
+  assert.equal(isRetryableSupabaseError(new Error('Failed to fetch')), true);
+  assert.equal(isRetryableSupabaseError({ status: 503, message: 'Service Unavailable' }), true);
+  assert.equal(isRetryableSupabaseError({ status: 408, message: 'Request Timeout' }), true);
+
+  assert.equal(isRetryableSupabaseError({ code: 'PGRST205' }), false);
+  assert.equal(isRetryableSupabaseError({ status: 401 }), false);
+  assert.equal(isRetryableSupabaseError({ status: 403, code: '42501' }), false);
+  assert.equal(isRetryableSupabaseError({ status: 429 }), false);
+  assert.equal(isRetryableSupabaseError({ status: 400 }), false);
+  assert.equal(isRetryableSupabaseError({ code: '23505' }), false);
+});
+
+test('buildReceiptDocIdBatches bounds both doc count and total chunk count under PostgREST row limit', () => {
+  const entries = [
+    { docId: 'a', chunkCount: 80 },
+    { docId: 'b', chunkCount: 80 },
+    { docId: 'c', chunkCount: 80 },
+    { docId: 'd', chunkCount: 1 },
+    { docId: 'e', chunkCount: 1 },
+    { docId: 'f', chunkCount: 1 }
+  ];
+  const batches = buildReceiptDocIdBatches(entries, { maxDocs: 2, maxTotalChunks: 150 });
+  assert.deepEqual(
+    batches.map((b) => b.map((x) => x.docId)),
+    [['a'], ['b'], ['c', 'd'], ['e', 'f']]
+  );
+
+  // Oversized single entry stays in its own batch without infinite loop
+  const huge = buildReceiptDocIdBatches([{ docId: 'huge', chunkCount: 500 }], {
+    maxDocs: 20,
+    maxTotalChunks: 200
+  });
+  assert.deepEqual(huge, [[{ docId: 'huge', chunkCount: 500 }]]);
+  assert.deepEqual(buildReceiptDocIdBatches([]), []);
+});
+
+test('estimateCompactPayloadBytes returns 0 for empty lists and scales linearly without failing', () => {
+  assert.equal(estimateCompactPayloadBytes([]), 0);
+  assert.equal(estimateCompactPayloadBytes(null), 0);
+  const items = Array.from({ length: 100 }, (_, i) => ({ code: `VT-${i}`, qty: i }));
+  const est = estimateCompactPayloadBytes(items);
+  assert.ok(est >= 100 * 32);
+  assert.equal(est % 100, 0);
+});
+

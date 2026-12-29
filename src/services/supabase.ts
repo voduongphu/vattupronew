@@ -8,6 +8,8 @@ import {
   formatSupabaseDbError,
   hasOAuthCallbackParams,
   parseOAuthCallbackParams,
+  createFetchWithTimeout,
+  getSupabaseRequestTimeoutMs,
   type CloudAuthUser,
   type NormalizedSupabaseConfig,
   type SupabaseOAuthPopupMessage
@@ -37,6 +39,15 @@ function readInitialSupabaseConfig(): NormalizedSupabaseConfig {
 
 function buildSupabaseClient(cfg: NormalizedSupabaseConfig): SupabaseClient | null {
   if (!cfg.configured) return null;
+  const globalOptions =
+    typeof fetch === 'function'
+      ? {
+          fetch: createFetchWithTimeout(
+            fetch,
+            getSupabaseRequestTimeoutMs(isLikelyMobileDevice())
+          )
+        }
+      : undefined;
   return createClient(cfg.url, cfg.anonKey, {
     auth: {
       persistSession: true,
@@ -46,7 +57,8 @@ function buildSupabaseClient(cfg: NormalizedSupabaseConfig): SupabaseClient | nu
       detectSessionInUrl: false,
       flowType: 'pkce',
       storageKey: SUPABASE_STORAGE_KEY
-    }
+    },
+    ...(globalOptions ? { global: globalOptions } : {})
   });
 }
 
@@ -314,7 +326,18 @@ export function initSupabaseAuthTracking(): Promise<CloudAuthUser | null> {
         authInitialized = true;
         return exchanged;
       }
-      const { data } = await supabase.auth.getSession();
+      let sessionTimer: ReturnType<typeof setTimeout> | null = null;
+      const { data } = await Promise.race([
+        supabase.auth.getSession(),
+        new Promise<never>((_, reject) => {
+          sessionTimer = setTimeout(
+            () => reject(new Error('Hết thời gian khởi tạo phiên Supabase.')),
+            isLikelyMobileDevice() ? 10_000 : 8_000
+          );
+        })
+      ]).finally(() => {
+        if (sessionTimer) clearTimeout(sessionTimer);
+      });
       const mapped = updateCachedSession(data.session || null);
       authInitialized = true;
       notifyAuthListeners(mapped);
@@ -365,27 +388,32 @@ export function onSupabaseAuthStateChange(cb: (user: CloudAuthUser | null) => vo
 export async function ensureValidSupabaseSession(timeoutMs = 8000): Promise<CloudAuthUser | null> {
   if (!supabase) return null;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  const client = supabase;
   try {
-    const res = await Promise.race([
-      supabase.auth.getSession(),
+    const authTask = async (): Promise<CloudAuthUser | null> => {
+      const res = await client.auth.getSession();
+      if (res.error) return null;
+      const session = res.data.session;
+      if (!session) {
+        updateCachedSession(null);
+        return null;
+      }
+      const expiresAtMs = (Number(session.expires_at) || 0) * 1000;
+      if (expiresAtMs > 0 && expiresAtMs - Date.now() < 60_000) {
+        const refreshed = await client.auth.refreshSession();
+        if (!refreshed.error && refreshed.data.session) {
+          return updateCachedSession(refreshed.data.session);
+        }
+      }
+      return updateCachedSession(session);
+    };
+
+    return await Promise.race([
+      authTask(),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error('Hết thời gian xác thực phiên Supabase.')), timeoutMs);
       })
     ]);
-    if (res.error) return null;
-    const session = res.data.session;
-    if (!session) {
-      updateCachedSession(null);
-      return null;
-    }
-    const expiresAtMs = (Number(session.expires_at) || 0) * 1000;
-    if (expiresAtMs > 0 && expiresAtMs - Date.now() < 60_000) {
-      const refreshed = await supabase.auth.refreshSession();
-      if (!refreshed.error && refreshed.data.session) {
-        return updateCachedSession(refreshed.data.session);
-      }
-    }
-    return updateCachedSession(session);
   } catch {
     return cachedCloudUser;
   } finally {

@@ -95,8 +95,9 @@ import {
   hasRemoteManifestChanged,
   computeLoginMetaPullFlags,
   withAsyncTimeout,
-  estimateUtf8ByteLength,
   runWithConcurrencyLimit,
+  getAdaptiveCloudFetchConfig,
+  retryAsyncWithBackoff,
   readManualCloudPauseFlag,
   writeManualCloudPauseFlag,
   formatManualCloudPauseNotice,
@@ -114,7 +115,10 @@ import {
   classifySupabaseAuthError,
   formatSupabaseDbError,
   isSupabasePermissionError,
-  isSupabaseSchemaMissingError
+  isSupabaseSchemaMissingError,
+  isRetryableSupabaseError,
+  buildReceiptDocIdBatches,
+  estimateCompactPayloadBytes
 } from '../utils/supabaseSyncHelpers';
 
 export type CloudConnectionStatus =
@@ -218,6 +222,8 @@ let cloudConnectionPaused = initialManualCloudPaused;
 let cloudManualPaused = initialManualCloudPaused;
 let cloudPauseReason: string | null = initialManualPauseNotice;
 let verifiedWorkspaceUid: string | null = null;
+let verifiedMemberUid: string | null = null;
+let ensureWorkspaceInFlight: { uid: string; promise: Promise<WorkspaceManifestRow | null> } | null = null;
 let interactiveAuthDepth = 0;
 let deferredRemoteChangeDuringAuth = false;
 let latestRemoteServerRev = 0;
@@ -237,7 +243,6 @@ const headerOnlyOutboundCodes = new Set<string>();
 let workspaceChannel: RealtimeChannel | null = null;
 let sessionChannel: RealtimeChannel | null = null;
 let watchedSessionKey: string | null = null;
-let osdChannel: RealtimeChannel | null = null;
 let prefChannel: RealtimeChannel | null = null;
 let watchedPrefKey: string | null = null;
 let mgmerPullInFlight: Promise<boolean> | null = null;
@@ -380,7 +385,6 @@ function detachAllChannels(): void {
   if (!supabase) {
     workspaceChannel = null;
     sessionChannel = null;
-    osdChannel = null;
     prefChannel = null;
     watchedSessionKey = null;
     watchedPrefKey = null;
@@ -394,10 +398,6 @@ function detachAllChannels(): void {
     void supabase.removeChannel(sessionChannel);
     sessionChannel = null;
     watchedSessionKey = null;
-  }
-  if (osdChannel) {
-    void supabase.removeChannel(osdChannel);
-    osdChannel = null;
   }
   if (prefChannel) {
     void supabase.removeChannel(prefChannel);
@@ -510,21 +510,36 @@ function chunkArray<T>(items: T[], size: number): T[][] {
 // Core Supabase Database Helpers
 // ============================================================================
 
+async function runSupabaseOp<T>(timeoutMessage: string, fn: () => Promise<T>): Promise<T> {
+  const cfg = getAdaptiveCloudFetchConfig(isLikelyMobileDevice());
+  return retryAsyncWithBackoff(
+    () => withAsyncTimeout(fn(), cfg.readTimeoutMs, timeoutMessage),
+    {
+      maxRetries: cfg.maxReadRetries,
+      baseDelayMs: cfg.retryBaseDelayMs,
+      shouldRetry: isRetryableSupabaseError
+    }
+  );
+}
+
 async function fetchWorkspaceManifest(): Promise<WorkspaceManifestRow | null> {
   if (!supabase) return null;
-  const { data, error } = await supabase
-    .from('vtp_workspaces')
-    .select('*')
-    .eq('workspace_id', WORKSPACE_ID)
-    .maybeSingle();
+  const client = supabase;
+  return runSupabaseOp('Hết thời gian đọc trạng thái không gian làm việc Supabase.', async () => {
+    const { data, error } = await client
+      .from('vtp_workspaces')
+      .select('*')
+      .eq('workspace_id', WORKSPACE_ID)
+      .maybeSingle();
 
-  if (error) {
-    if (isQuotaExceededError(error)) {
-      notifyCloudQuotaExceeded(300_000, error);
+    if (error) {
+      if (isQuotaExceededError(error)) {
+        notifyCloudQuotaExceeded(300_000, error);
+      }
+      throw error;
     }
-    throw error;
-  }
-  return (data as WorkspaceManifestRow | null) || null;
+    return (data as WorkspaceManifestRow | null) || null;
+  });
 }
 
 async function ensureWorkspaceReady(
@@ -536,87 +551,112 @@ async function ensureWorkspaceReady(
     return null;
   }
 
-  let manifest = await fetchWorkspaceManifest();
-  if (!manifest) {
-    const emptyDigest = encodeMetaDigestV2({
-      u: '0.0',
-      w: '0.0',
-      t: '0.0',
-      o: '0.0.0',
-      in: '0.0',
-      out: '0.0'
-    });
-    const insertRow = {
-      workspace_id: WORKSPACE_ID,
-      name: WORKSPACE_NAME,
-      owner_uid: user.uid,
-      updated_by_uid: user.uid,
-      status: 'active',
-      allow_self_join: true,
-      server_revision: 0,
-      meta_revision: 0,
-      materials_revision: 0,
-      materials_count: 0,
-      materials_chunk_count: 0,
-      materials_digest: '0:0:0:0',
-      meta_digest: emptyDigest,
-      account_chunk_count: 0,
-      warehouse_chunk_count: 0,
-      tombstone_chunk_count: 0,
-      inbound_index_chunk_count: 0,
-      outbound_index_chunk_count: 0
-    };
-    const { data, error } = await supabase
-      .from('vtp_workspaces')
-      .upsert(insertRow, { onConflict: 'workspace_id' })
-      .select('*')
-      .single();
-    if (error) {
-      if (isQuotaExceededError(error)) notifyCloudQuotaExceeded(300_000, error);
-      throw error;
+  if (ensureWorkspaceInFlight && ensureWorkspaceInFlight.uid === user.uid) {
+    return ensureWorkspaceInFlight.promise;
+  }
+
+  const client = supabase;
+  const promise = (async (): Promise<WorkspaceManifestRow | null> => {
+    let manifest = await fetchWorkspaceManifest();
+    if (!manifest) {
+      const emptyDigest = encodeMetaDigestV2({
+        u: '0.0',
+        w: '0.0',
+        t: '0.0',
+        o: '0.0.0',
+        in: '0.0',
+        out: '0.0'
+      });
+      const insertRow = {
+        workspace_id: WORKSPACE_ID,
+        name: WORKSPACE_NAME,
+        owner_uid: user.uid,
+        updated_by_uid: user.uid,
+        status: 'active',
+        allow_self_join: true,
+        server_revision: 0,
+        meta_revision: 0,
+        materials_revision: 0,
+        materials_count: 0,
+        materials_chunk_count: 0,
+        materials_digest: '0:0:0:0',
+        meta_digest: emptyDigest,
+        account_chunk_count: 0,
+        warehouse_chunk_count: 0,
+        tombstone_chunk_count: 0,
+        inbound_index_chunk_count: 0,
+        outbound_index_chunk_count: 0
+      };
+      manifest = await runSupabaseOp('Hết thời gian khởi tạo không gian làm việc Supabase.', async () => {
+        const { data, error } = await client
+          .from('vtp_workspaces')
+          .upsert(insertRow, { onConflict: 'workspace_id' })
+          .select('*')
+          .single();
+        if (error) {
+          if (isQuotaExceededError(error)) notifyCloudQuotaExceeded(300_000, error);
+          throw error;
+        }
+        return data as WorkspaceManifestRow;
+      });
     }
-    manifest = data as WorkspaceManifestRow;
+
+    if (verifiedMemberUid !== user.uid) {
+      const memberRole = isCloudAdmin(user) ? 'admin' : 'member';
+      const { error: memberErr } = await runSupabaseOp(
+        'Hết thời gian xác nhận thành viên workspace Supabase.',
+        async () =>
+          client.from('vtp_workspace_members').upsert(
+            {
+              workspace_id: WORKSPACE_ID,
+              auth_uid: user.uid,
+              email: cleanStr(user.email, 200, ''),
+              display_name: cleanStr(user.displayName, 200, ''),
+              role: memberRole,
+              updated_at: new Date().toISOString()
+            },
+            { onConflict: 'workspace_id,auth_uid' }
+          )
+      );
+      if (memberErr && !isSupabasePermissionError(memberErr)) {
+        console.warn('Workspace member upsert warning:', memberErr.message);
+      } else {
+        verifiedMemberUid = user.uid;
+      }
+    }
+
+    verifiedWorkspaceUid = user.uid;
+    latestRemoteServerRev = Number(manifest.server_revision) || 0;
+    latestRemoteMetaDigest = String(manifest.meta_digest || '');
+    latestRemoteMaterialsDigest = String(manifest.materials_digest || '');
+    latestRemoteUpdatedAtMs = manifest.updated_at ? Date.parse(manifest.updated_at) || Date.now() : Date.now();
+
+    emitCloudState({
+      authReady: true,
+      status: 'connected',
+      cloudEmail: user.email,
+      cloudDisplayName: user.displayName,
+      cloudUid: user.uid,
+      errorMessage: null,
+      quotaExceeded: false,
+      connectionPaused: false,
+      manualPaused: false,
+      pauseReason: null
+    });
+
+    attachWorkspaceRealtimeChannel();
+
+    return manifest;
+  })();
+
+  ensureWorkspaceInFlight = { uid: user.uid, promise };
+  try {
+    return await promise;
+  } finally {
+    if (ensureWorkspaceInFlight?.promise === promise) {
+      ensureWorkspaceInFlight = null;
+    }
   }
-
-  const memberRole = isCloudAdmin(user) ? 'admin' : 'member';
-  const { error: memberErr } = await supabase.from('vtp_workspace_members').upsert(
-    {
-      workspace_id: WORKSPACE_ID,
-      auth_uid: user.uid,
-      email: cleanStr(user.email, 200, ''),
-      display_name: cleanStr(user.displayName, 200, ''),
-      role: memberRole,
-      updated_at: new Date().toISOString()
-    },
-    { onConflict: 'workspace_id,auth_uid' }
-  );
-  if (memberErr && !isSupabasePermissionError(memberErr)) {
-    console.warn('Workspace member upsert warning:', memberErr.message);
-  }
-
-  verifiedWorkspaceUid = user.uid;
-  latestRemoteServerRev = Number(manifest.server_revision) || 0;
-  latestRemoteMetaDigest = String(manifest.meta_digest || '');
-  latestRemoteMaterialsDigest = String(manifest.materials_digest || '');
-  latestRemoteUpdatedAtMs = manifest.updated_at ? Date.parse(manifest.updated_at) || Date.now() : Date.now();
-
-  emitCloudState({
-    authReady: true,
-    status: 'connected',
-    cloudEmail: user.email,
-    cloudDisplayName: user.displayName,
-    cloudUid: user.uid,
-    errorMessage: null,
-    quotaExceeded: false,
-    connectionPaused: false,
-    manualPaused: false,
-    pauseReason: null
-  });
-
-  attachWorkspaceRealtimeChannel();
-  attachOsdRealtimeChannel();
-
-  return manifest;
 }
 
 function attachWorkspaceRealtimeChannel(): void {
@@ -660,71 +700,68 @@ function attachWorkspaceRealtimeChannel(): void {
     .subscribe();
 }
 
-function attachOsdRealtimeChannel(): void {
-  if (!supabase || osdChannel || cloudConnectionPaused || isCloudCircuitOpen()) return;
-  osdChannel = supabase
-    .channel(`vtp-osd-${WORKSPACE_ID}`)
-    .on(
-      'postgres_changes',
-      {
-        event: '*',
-        schema: 'public',
-        table: 'vtp_domain_chunks',
-        filter: `workspace_id=eq.${WORKSPACE_ID}`
-      },
-      (payload) => {
-        const row = payload.new as { domain?: string; payload?: { items?: OsdReceipt[] } } | undefined;
-        if (!row || row.domain !== 'osd') return;
-        const items = Array.isArray(row.payload?.items) ? row.payload!.items! : null;
-        if (!items) return;
-        const changed = StorageService.applyRemoteOsdReceipts(items);
-        if (changed) {
-          externalOnRemoteOsdChange?.(StorageService.getOsdReceipts());
-        }
-      }
-    )
-    .subscribe();
-}
+// Đã bỏ kênh Realtime riêng trên vtp_domain_chunks (gây đẩy toàn bộ chunk vật tư/phiếu qua WebSocket xuống điện thoại).
+// Các thay đổi OSD đã cập nhật meta_digest trên vtp_workspaces nên attachWorkspaceRealtimeChannel tự động kích hoạt đồng bộ.
 
 async function fetchDomainChunks<T>(domain: string): Promise<T[]> {
   if (!supabase) return [];
-  const { data, error } = await supabase
-    .from('vtp_domain_chunks')
-    .select('chunk_id, payload')
-    .eq('workspace_id', WORKSPACE_ID)
-    .eq('domain', domain)
-    .order('chunk_id', { ascending: true });
-
-  if (error) {
-    if (isQuotaExceededError(error)) notifyCloudQuotaExceeded(300_000, error);
-    throw error;
-  }
-  const rows = (data || []) as Array<{ chunk_id: string; payload: any }>;
+  const client = supabase;
+  const pageSize = isLikelyMobileDevice() ? 5 : 15;
   const results: T[] = [];
-  for (const r of rows) {
-    if (Array.isArray(r.payload?.items)) {
-      results.push(...(r.payload.items as T[]));
+  let offset = 0;
+
+  while (true) {
+    const rows = await runSupabaseOp(`Hết thời gian tải dữ liệu (${domain}) từ Supabase.`, async () => {
+      const { data, error } = await client
+        .from('vtp_domain_chunks')
+        .select('chunk_id, payload')
+        .eq('workspace_id', WORKSPACE_ID)
+        .eq('domain', domain)
+        .order('chunk_id', { ascending: true })
+        .range(offset, offset + pageSize - 1);
+
+      if (error) {
+        if (isQuotaExceededError(error)) notifyCloudQuotaExceeded(300_000, error);
+        throw error;
+      }
+      return (data || []) as Array<{ chunk_id: string; payload: any }>;
+    });
+
+    for (const r of rows) {
+      const items = r.payload?.items;
+      if (Array.isArray(items)) {
+        results.push(...(items as T[]));
+        if (transferTracker.isActive()) {
+          transferTracker.recordDownload(estimateCompactPayloadBytes(items));
+        }
+      }
     }
-    if (transferTracker.isActive()) {
-      transferTracker.recordDownload(estimateUtf8ByteLength(JSON.stringify(r.payload || {})));
-    }
+
+    if (rows.length < pageSize) break;
+    offset += pageSize;
   }
+
   return results;
 }
 
 async function fetchTombstonesFromCloud(): Promise<TombstoneMap> {
   if (!supabase) return createEmptyTombstones();
-  const { data, error } = await supabase
-    .from('vtp_domain_chunks')
-    .select('payload')
-    .eq('workspace_id', WORKSPACE_ID)
-    .eq('domain', 'tombstones')
-    .order('chunk_id', { ascending: true });
+  const client = supabase;
+  const data = await runSupabaseOp('Hết thời gian tải dữ liệu xóa (tombstones) từ Supabase.', async () => {
+    const { data: rows, error } = await client
+      .from('vtp_domain_chunks')
+      .select('payload')
+      .eq('workspace_id', WORKSPACE_ID)
+      .eq('domain', 'tombstones')
+      .order('chunk_id', { ascending: true });
 
-  if (error) {
-    if (isQuotaExceededError(error)) notifyCloudQuotaExceeded(300_000, error);
-    throw error;
-  }
+    if (error) {
+      if (isQuotaExceededError(error)) notifyCloudQuotaExceeded(300_000, error);
+      throw error;
+    }
+    return (rows || []) as Array<{ payload?: any }>;
+  });
+
   const merged = createEmptyTombstones();
   const buckets: Array<keyof TombstoneMap> = [
     'inbound',
@@ -734,7 +771,7 @@ async function fetchTombstonesFromCloud(): Promise<TombstoneMap> {
     'users',
     'osd'
   ];
-  for (const row of (data || []) as Array<{ payload?: any }>) {
+  for (const row of data) {
     const p = row.payload?.tombstones || row.payload;
     if (!p || typeof p !== 'object') continue;
     for (const b of buckets) {
@@ -757,9 +794,11 @@ async function writeDomainChunks<T>(
   domain: string,
   items: T[],
   userUid: string,
-  chunkSize = DOMAIN_CHUNK_SIZE
+  chunkSize = DOMAIN_CHUNK_SIZE,
+  prevChunkCount?: number
 ): Promise<number> {
   if (!supabase) return 0;
+  const client = supabase;
   const chunks = chunkArray(items, chunkSize);
   const nowIso = new Date().toISOString();
 
@@ -767,7 +806,7 @@ async function writeDomainChunks<T>(
     const rows = chunks.map((chunkItems, idx) => {
       const payload = { items: chunkItems };
       if (transferTracker.isActive()) {
-        transferTracker.recordUpload(estimateUtf8ByteLength(JSON.stringify(payload)));
+        transferTracker.recordUpload(estimateCompactPayloadBytes(chunkItems));
       }
       return {
         workspace_id: WORKSPACE_ID,
@@ -780,38 +819,50 @@ async function writeDomainChunks<T>(
       };
     });
 
-    // Upsert in waves of 5 chunks to keep HTTP payload comfortable
-    for (let i = 0; i < rows.length; i += 5) {
-      const slice = rows.slice(i, i + 5);
-      const { error } = await supabase
-        .from('vtp_domain_chunks')
-        .upsert(slice, { onConflict: 'workspace_id,domain,chunk_id' });
-      if (error) {
-        if (isQuotaExceededError(error)) notifyCloudQuotaExceeded(300_000, error);
-        throw error;
-      }
+    const waveSize = isLikelyMobileDevice() ? 2 : 5;
+    for (let i = 0; i < rows.length; i += waveSize) {
+      const slice = rows.slice(i, i + waveSize);
+      await runSupabaseOp(`Hết thời gian ghi dữ liệu (${domain}) lên Supabase.`, async () => {
+        const { error } = await client
+          .from('vtp_domain_chunks')
+          .upsert(slice, { onConflict: 'workspace_id,domain,chunk_id' });
+        if (error) {
+          if (isQuotaExceededError(error)) notifyCloudQuotaExceeded(300_000, error);
+          throw error;
+        }
+      });
     }
   }
 
-  // Delete stale chunks with index >= chunks.length
-  const { data: existing } = await supabase
-    .from('vtp_domain_chunks')
-    .select('chunk_id')
-    .eq('workspace_id', WORKSPACE_ID)
-    .eq('domain', domain);
+  // Only inspect & clean stale chunks when count is unknown or actually shrank
+  const shouldCleanStale = prevChunkCount === undefined || prevChunkCount > chunks.length;
+  if (shouldCleanStale) {
+    const existing = await runSupabaseOp(`Hết thời gian dọn dữ liệu cũ (${domain}) trên Supabase.`, async () => {
+      const { data, error } = await client
+        .from('vtp_domain_chunks')
+        .select('chunk_id')
+        .eq('workspace_id', WORKSPACE_ID)
+        .eq('domain', domain);
+      if (error) throw error;
+      return (data || []) as Array<{ chunk_id: string }>;
+    });
 
-  const keepIds = new Set(chunks.map((_, idx) => `chunk_${String(idx).padStart(4, '0')}`));
-  const staleIds = (existing || [])
-    .map((r: any) => String(r.chunk_id))
-    .filter((id) => !keepIds.has(id));
+    const keepIds = new Set(chunks.map((_, idx) => `chunk_${String(idx).padStart(4, '0')}`));
+    const staleIds = existing
+      .map((r) => String(r.chunk_id))
+      .filter((id) => !keepIds.has(id));
 
-  if (staleIds.length > 0) {
-    await supabase
-      .from('vtp_domain_chunks')
-      .delete()
-      .eq('workspace_id', WORKSPACE_ID)
-      .eq('domain', domain)
-      .in('chunk_id', staleIds);
+    if (staleIds.length > 0) {
+      await runSupabaseOp(`Hết thời gian xóa phân mảnh cũ (${domain}) trên Supabase.`, async () => {
+        const { error } = await client
+          .from('vtp_domain_chunks')
+          .delete()
+          .eq('workspace_id', WORKSPACE_ID)
+          .eq('domain', domain)
+          .in('chunk_id', staleIds);
+        if (error) throw error;
+      });
+    }
   }
 
   return chunks.length;
@@ -915,45 +966,128 @@ async function pullReceiptsDomain(kind: 'inbound' | 'outbound'): Promise<boolean
 
   if (missingOrChanged.length === 0) return false;
 
-  const fetchedReceipts: Array<InboundReceipt | OutboundReceipt> = [];
+  const isMobile = isLikelyMobileDevice();
+  const headerBatchSize = isMobile ? 20 : 40;
+  const batchConcurrency = isMobile ? 2 : 3;
+  const headerBatches = chunkArray(missingOrChanged, headerBatchSize);
+  const headerByDocId = new Map<string, { payload: Record<string, any>; chunkCount: number }>();
 
-  await runWithConcurrencyLimit(
-    missingOrChanged,
-    isLikelyMobileDevice() ? 3 : 6,
-    async (entry) => {
-      const { data: headerRow, error: hdrErr } = await client
-        .from('vtp_receipts')
-        .select('payload, chunk_count')
-        .eq('workspace_id', WORKSPACE_ID)
-        .eq('kind', kind)
-        .eq('doc_id', entry.docId)
-        .maybeSingle();
+  await runWithConcurrencyLimit(headerBatches, batchConcurrency, async (batch) => {
+    const docIds = batch.map((e) => e.docId).filter(Boolean);
+    if (docIds.length === 0) return;
 
-      if (hdrErr || !headerRow?.payload) return;
-      const baseReceipt = { ...(headerRow.payload as Record<string, any>) };
-      let items: any[] = Array.isArray(baseReceipt.items) ? baseReceipt.items : [];
-
-      if ((Number(headerRow.chunk_count) || 0) > 0) {
-        const { data: chunkRows } = await client
-          .from('vtp_receipt_item_chunks')
-          .select('chunk_index, items')
+    const rows = await runSupabaseOp(
+      `Hết thời gian tải danh sách phiếu (${kind}) từ Supabase.`,
+      async () => {
+        const { data, error } = await client
+          .from('vtp_receipts')
+          .select('doc_id, payload, chunk_count')
           .eq('workspace_id', WORKSPACE_ID)
           .eq('kind', kind)
-          .eq('doc_id', entry.docId)
-          .order('chunk_index', { ascending: true });
+          .in('doc_id', docIds);
 
-        if (chunkRows && chunkRows.length > 0) {
-          items = [];
-          for (const ch of chunkRows as Array<{ items?: any[] }>) {
-            if (Array.isArray(ch.items)) items.push(...ch.items);
+        if (error) {
+          if (isQuotaExceededError(error)) notifyCloudQuotaExceeded(300_000, error);
+          throw error;
+        }
+        return (data || []) as Array<{ doc_id: string; payload?: Record<string, any>; chunk_count?: number }>;
+      }
+    );
+
+    for (const row of rows) {
+      if (!row?.doc_id || !row?.payload) continue;
+      headerByDocId.set(row.doc_id, {
+        payload: row.payload,
+        chunkCount: Number(row.chunk_count) || 0
+      });
+    }
+  });
+
+  const needChunkEntries = missingOrChanged
+    .map((entry) => {
+      const hdr = headerByDocId.get(entry.docId);
+      if (!hdr || hdr.chunkCount <= 0) return null;
+      return { docId: entry.docId, chunkCount: hdr.chunkCount };
+    })
+    .filter((x): x is { docId: string; chunkCount: number } => Boolean(x));
+
+  const chunksByDocId = new Map<string, Array<{ chunk_index: number; items: any[] }>>();
+
+  if (needChunkEntries.length > 0) {
+    const chunkBatches = buildReceiptDocIdBatches(needChunkEntries, {
+      maxDocs: headerBatchSize,
+      maxTotalChunks: 200
+    });
+    const chunkPageSize = 500;
+
+    await runWithConcurrencyLimit(chunkBatches, batchConcurrency, async (batch) => {
+      const docIds = batch.map((b) => b.docId);
+      let offset = 0;
+
+      while (true) {
+        const rows = await runSupabaseOp(
+          `Hết thời gian tải chi tiết phiếu (${kind}) từ Supabase.`,
+          async () => {
+            const { data, error } = await client
+              .from('vtp_receipt_item_chunks')
+              .select('doc_id, chunk_index, items')
+              .eq('workspace_id', WORKSPACE_ID)
+              .eq('kind', kind)
+              .in('doc_id', docIds)
+              .order('doc_id', { ascending: true })
+              .order('chunk_index', { ascending: true })
+              .range(offset, offset + chunkPageSize - 1);
+
+            if (error) {
+              if (isQuotaExceededError(error)) notifyCloudQuotaExceeded(300_000, error);
+              throw error;
+            }
+            return (data || []) as Array<{ doc_id: string; chunk_index: number; items?: any[] }>;
+          }
+        );
+
+        for (const ch of rows) {
+          if (!ch?.doc_id) continue;
+          const items = Array.isArray(ch.items) ? ch.items : [];
+          let list = chunksByDocId.get(ch.doc_id);
+          if (!list) {
+            list = [];
+            chunksByDocId.set(ch.doc_id, list);
+          }
+          list.push({ chunk_index: Number(ch.chunk_index) || 0, items });
+          if (transferTracker.isActive() && items.length > 0) {
+            transferTracker.recordDownload(estimateCompactPayloadBytes(items));
           }
         }
-      }
 
-      baseReceipt.items = items;
-      fetchedReceipts.push(baseReceipt as InboundReceipt | OutboundReceipt);
+        if (rows.length < chunkPageSize) break;
+        offset += chunkPageSize;
+      }
+    });
+  }
+
+  const fetchedReceipts: Array<InboundReceipt | OutboundReceipt> = [];
+  for (const entry of missingOrChanged) {
+    const hdr = headerByDocId.get(entry.docId);
+    if (!hdr) continue;
+    const baseReceipt = { ...hdr.payload };
+    let items: any[] = Array.isArray(baseReceipt.items) ? baseReceipt.items : [];
+
+    if (hdr.chunkCount > 0) {
+      const chList = chunksByDocId.get(entry.docId) || [];
+      if (chList.length < hdr.chunkCount) {
+        throw new Error(`Thiếu dữ liệu chi tiết phiếu ${entry.code} (${chList.length}/${hdr.chunkCount}).`);
+      }
+      chList.sort((a, b) => a.chunk_index - b.chunk_index);
+      items = [];
+      for (const ch of chList) {
+        items.push(...ch.items);
+      }
     }
-  );
+
+    baseReceipt.items = items;
+    fetchedReceipts.push(baseReceipt as InboundReceipt | OutboundReceipt);
+  }
 
   if (fetchedReceipts.length === 0) return false;
 
@@ -968,7 +1102,8 @@ async function pullReceiptsDomain(kind: 'inbound' | 'outbound'): Promise<boolean
 async function pushReceiptsDomain(
   kind: 'inbound' | 'outbound',
   userUid: string,
-  dirtyCodes?: string[]
+  dirtyCodes?: string[],
+  prevIndexChunkCount?: number
 ): Promise<{ pushed: boolean; indexChunkCount: number }> {
   if (!supabase) return { pushed: false, indexChunkCount: 0 };
 
@@ -977,8 +1112,11 @@ async function pushReceiptsDomain(
   const indexDomain = kind === 'inbound' ? 'inbound_index' : 'outbound_index';
   const existingIndex = await fetchDomainChunks<CloudReceiptIndexEntry>(indexDomain);
   const existingDigestByCode = new Map<string, string>();
+  const existingChunkCountByCode = new Map<string, number>();
   for (const e of existingIndex) {
-    existingDigestByCode.set(normKey(e.code), e.digest);
+    const k = normKey(e.code);
+    existingDigestByCode.set(k, e.digest);
+    existingChunkCountByCode.set(k, Number(e.chunkCount) || 0);
   }
 
   const dirtySet = new Set((dirtyCodes || []).map((c) => normKey(c)).filter(Boolean));
@@ -1016,11 +1154,13 @@ async function pushReceiptsDomain(
   }
 
   const nowIso = new Date().toISOString();
+  const isMobile = isLikelyMobileDevice();
+  const chunkWaveSize = isMobile ? 2 : 4;
 
   if (toUpload.length > 0) {
     await runWithConcurrencyLimit(
       toUpload,
-      isLikelyMobileDevice() ? 2 : 4,
+      isMobile ? 2 : 4,
       async (receipt) => {
         const code = normKey(
           kind === 'inbound'
@@ -1037,61 +1177,83 @@ async function pushReceiptsDomain(
 
         const client = supabase!;
         const headerPayload = { ...receipt, items: [] };
-        const { error: hdrErr } = await client.from('vtp_receipts').upsert(
-          {
-            workspace_id: WORKSPACE_ID,
-            kind,
-            doc_id: docId,
-            code,
-            payload: headerPayload,
-            item_count: items.length,
-            chunk_count: itemChunks.length,
-            app_updated_at: Number(receipt.updatedAt) || Date.now(),
-            items_replaced_at: Number(receipt.itemsReplacedAt) || 0,
-            digest,
-            updated_by_uid: userUid,
-            updated_at: nowIso
-          },
-          { onConflict: 'workspace_id,kind,doc_id' }
-        );
-        if (hdrErr) throw hdrErr;
-
-        if (!headerOnlySet.has(code)) {
-          if (itemChunks.length > 0) {
-            const chunkRows = itemChunks.map((chunkItems, idx) => ({
+        await runSupabaseOp(`Hết thời gian lưu thông tin phiếu ${code} lên Supabase.`, async () => {
+          const { error: hdrErr } = await client.from('vtp_receipts').upsert(
+            {
               workspace_id: WORKSPACE_ID,
               kind,
               doc_id: docId,
-              chunk_index: idx,
-              items: chunkItems,
-              digest: `${chunkItems.length}`,
+              code,
+              payload: headerPayload,
+              item_count: items.length,
+              chunk_count: itemChunks.length,
+              app_updated_at: Number(receipt.updatedAt) || Date.now(),
+              items_replaced_at: Number(receipt.itemsReplacedAt) || 0,
+              digest,
               updated_by_uid: userUid,
               updated_at: nowIso
-            }));
-            for (let i = 0; i < chunkRows.length; i += 4) {
-              const { error: chErr } = await client
-                .from('vtp_receipt_item_chunks')
-                .upsert(chunkRows.slice(i, i + 4), {
-                  onConflict: 'workspace_id,kind,doc_id,chunk_index'
-                });
-              if (chErr) throw chErr;
+            },
+            { onConflict: 'workspace_id,kind,doc_id' }
+          );
+          if (hdrErr) throw hdrErr;
+        });
+
+        if (!headerOnlySet.has(code)) {
+          if (itemChunks.length > 0) {
+            const chunkRows = itemChunks.map((chunkItems, idx) => {
+              if (transferTracker.isActive()) {
+                transferTracker.recordUpload(estimateCompactPayloadBytes(chunkItems));
+              }
+              return {
+                workspace_id: WORKSPACE_ID,
+                kind,
+                doc_id: docId,
+                chunk_index: idx,
+                items: chunkItems,
+                digest: `${chunkItems.length}`,
+                updated_by_uid: userUid,
+                updated_at: nowIso
+              };
+            });
+            for (let i = 0; i < chunkRows.length; i += chunkWaveSize) {
+              const slice = chunkRows.slice(i, i + chunkWaveSize);
+              await runSupabaseOp(`Hết thời gian lưu chi tiết phiếu ${code} lên Supabase.`, async () => {
+                const { error: chErr } = await client
+                  .from('vtp_receipt_item_chunks')
+                  .upsert(slice, {
+                    onConflict: 'workspace_id,kind,doc_id,chunk_index'
+                  });
+                if (chErr) throw chErr;
+              });
             }
           }
-          // Clean stale item chunks beyond current length
-          await client
-            .from('vtp_receipt_item_chunks')
-            .delete()
-            .eq('workspace_id', WORKSPACE_ID)
-            .eq('kind', kind)
-            .eq('doc_id', docId)
-            .gte('chunk_index', itemChunks.length);
+          // Only delete stale chunks when previous chunk count is unknown or shrank
+          const prevChunks = existingChunkCountByCode.get(code);
+          if (prevChunks === undefined || prevChunks > itemChunks.length) {
+            await runSupabaseOp(`Hết thời gian dọn phân mảnh cũ của phiếu ${code}.`, async () => {
+              const { error: delErr } = await client
+                .from('vtp_receipt_item_chunks')
+                .delete()
+                .eq('workspace_id', WORKSPACE_ID)
+                .eq('kind', kind)
+                .eq('doc_id', docId)
+                .gte('chunk_index', itemChunks.length);
+              if (delErr) throw delErr;
+            });
+          }
         }
         headerOnlySet.delete(code);
       }
     );
   }
 
-  const indexChunkCount = await writeDomainChunks(indexDomain, nextIndexEntries, userUid, DOMAIN_CHUNK_SIZE);
+  const indexChunkCount = await writeDomainChunks(
+    indexDomain,
+    nextIndexEntries,
+    userUid,
+    DOMAIN_CHUNK_SIZE,
+    prevIndexChunkCount
+  );
   return { pushed: toUpload.length > 0 || existingIndex.length !== nextIndexEntries.length, indexChunkCount };
 }
 
@@ -1469,6 +1631,8 @@ export const SupabaseSyncService = {
       authSubUnsub = onSupabaseAuthStateChange((user) => {
         if (!user) {
           verifiedWorkspaceUid = null;
+          verifiedMemberUid = null;
+          ensureWorkspaceInFlight = null;
           detachAllChannels();
           emitCloudState({
             authReady: true,
@@ -1935,6 +2099,8 @@ export const SupabaseSyncService = {
   async disconnectGoogleAccount(): Promise<void> {
     detachAllChannels();
     verifiedWorkspaceUid = null;
+    verifiedMemberUid = null;
+    ensureWorkspaceInFlight = null;
     await signOutAndPurgeSupabaseAuth();
     emitCloudState({
       authReady: true,
@@ -2127,38 +2293,72 @@ export const SupabaseSyncService = {
           lastSyncedOsdDigest
         });
 
-        if (!plan.anyWorkNeeded && !options?.forceManifestRefresh) {
+        if (!plan.anyWorkNeeded) {
+          if (!checkpointMatchesServer) {
+            writeCheckpoint(user.uid, {
+              serverRevision: Number(wsManifest.server_revision) || 0,
+              metaDigest: wsManifest.meta_digest,
+              materialsDigest: wsManifest.materials_digest,
+              osdDigest: localDigests.o,
+              syncedAtMs: Date.now()
+            });
+          }
           emitCloudState({ status: 'connected', lastSyncedAt: Date.now(), errorMessage: null });
           return { ok: true, pulledChanges: false, pushedChanges: false };
         }
 
         options?.onWorkDetected?.();
 
-        // 1. PULL remote changes first (additive merge preserves local edits)
-        if (plan.pullUsers || plan.pullWarehouses || plan.pullTombstones || plan.pullOsd) {
+        // 1. PULL remote changes (tombstones/users/warehouses first so deletes apply cleanly, then heavy domains in bounded parallel)
+        const needBaseMeta = plan.pullUsers || plan.pullWarehouses || plan.pullTombstones;
+        if (needBaseMeta) {
           const metaPulled = await pullMetaFromCloud(user, {
             pullUsers: plan.pullUsers,
             pullWarehouses: plan.pullWarehouses,
             pullTombstones: plan.pullTombstones,
-            pullOsd: plan.pullOsd
+            pullOsd: false
           });
           if (metaPulled) pulledChanges = true;
         }
 
+        const pullTasks: Array<() => Promise<boolean>> = [];
+        if (plan.pullOsd) {
+          pullTasks.push(() =>
+            pullMetaFromCloud(user, {
+              pullUsers: false,
+              pullWarehouses: false,
+              pullTombstones: false,
+              pullOsd: true
+            })
+          );
+        }
         if (plan.pullInbound) {
-          if (await pullReceiptsDomain('inbound')) pulledChanges = true;
+          pullTasks.push(() => pullReceiptsDomain('inbound'));
         }
         if (plan.pullOutbound) {
-          if (await pullReceiptsDomain('outbound')) pulledChanges = true;
+          pullTasks.push(() => pullReceiptsDomain('outbound'));
         }
         if (plan.pullMaterials) {
-          const remoteMats = await fetchDomainChunks<MaterialItem>('materials');
-          if (remoteMats.length > 0) {
-            const applied = StorageService.applyRemoteMaterials(
-              remoteMats,
-              StorageService.getTombstones().materials
-            );
-            if (applied) pulledChanges = true;
+          pullTasks.push(async () => {
+            const remoteMats = await fetchDomainChunks<MaterialItem>('materials');
+            if (remoteMats.length > 0) {
+              return StorageService.applyRemoteMaterials(
+                remoteMats,
+                StorageService.getTombstones().materials
+              );
+            }
+            return false;
+          });
+        }
+
+        if (pullTasks.length > 0) {
+          const pullResults = await runWithConcurrencyLimit(
+            pullTasks,
+            isLikelyMobileDevice() ? 2 : 3,
+            (task) => task()
+          );
+          if (pullResults.some(Boolean)) {
+            pulledChanges = true;
           }
         }
 
@@ -2193,37 +2393,51 @@ export const SupabaseSyncService = {
 
         if (plan.pushUsers || (mergedUsers.length > 0 && accountChunkCount === 0)) {
           const sharedUsers = mergedUsers.map(stripUserPiiForSharedChunk);
-          accountChunkCount = await writeDomainChunks('users', sharedUsers, user.uid);
+          accountChunkCount = await writeDomainChunks(
+            'users',
+            sharedUsers,
+            user.uid,
+            DOMAIN_CHUNK_SIZE,
+            accountChunkCount
+          );
           if (isCloudAdmin(user)) {
             const piiRows = mergedUsers
               .filter((u) => Boolean(u.email))
               .map((u) => ({ id: u.id, email: u.email }));
-            await writeDomainChunks('users_pii', piiRows, user.uid);
+            await writeDomainChunks('users_pii', piiRows, user.uid, DOMAIN_CHUNK_SIZE);
           }
           pushedChanges = true;
           bumpMeta = true;
         }
 
         if (plan.pushWarehouses || (mergedWhs.length > 0 && warehouseChunkCount === 0)) {
-          warehouseChunkCount = await writeDomainChunks('warehouses', mergedWhs, user.uid);
+          warehouseChunkCount = await writeDomainChunks(
+            'warehouses',
+            mergedWhs,
+            user.uid,
+            DOMAIN_CHUNK_SIZE,
+            warehouseChunkCount
+          );
           pushedChanges = true;
           bumpMeta = true;
         }
 
         if (plan.pushTombstones) {
-          const { error: tombErr } = await supabase!.from('vtp_domain_chunks').upsert(
-            {
-              workspace_id: WORKSPACE_ID,
-              domain: 'tombstones',
-              chunk_id: 'chunk_0000',
-              payload: { tombstones: mergedTombstones },
-              digest: nextDigests.t,
-              updated_by_uid: user.uid,
-              updated_at: new Date().toISOString()
-            },
-            { onConflict: 'workspace_id,domain,chunk_id' }
-          );
-          if (tombErr) throw tombErr;
+          await runSupabaseOp('Hết thời gian lưu dữ liệu xóa (tombstones) lên Supabase.', async () => {
+            const { error: tombErr } = await supabase!.from('vtp_domain_chunks').upsert(
+              {
+                workspace_id: WORKSPACE_ID,
+                domain: 'tombstones',
+                chunk_id: 'chunk_0000',
+                payload: { tombstones: mergedTombstones },
+                digest: nextDigests.t,
+                updated_by_uid: user.uid,
+                updated_at: new Date().toISOString()
+              },
+              { onConflict: 'workspace_id,domain,chunk_id' }
+            );
+            if (tombErr) throw tombErr;
+          });
           tombstoneChunkCount = 1;
           pushedChanges = true;
           bumpMeta = true;
@@ -2231,25 +2445,41 @@ export const SupabaseSyncService = {
 
         if (plan.pushOsd) {
           const cleanOsd = mergedOsd.map(stripOsdPdfData);
-          await writeDomainChunks('osd', cleanOsd, user.uid);
+          await writeDomainChunks('osd', cleanOsd, user.uid, DOMAIN_CHUNK_SIZE);
           pushedChanges = true;
           bumpMeta = true;
         }
 
         if (plan.pushInbound || (mergedIn.length > 0 && inboundIndexChunkCount === 0)) {
-          const res = await pushReceiptsDomain('inbound', user.uid, pendingOutbox.inboundCodes);
+          const res = await pushReceiptsDomain(
+            'inbound',
+            user.uid,
+            pendingOutbox.inboundCodes,
+            inboundIndexChunkCount
+          );
           inboundIndexChunkCount = res.indexChunkCount;
           if (res.pushed) pushedChanges = true;
         }
 
         if (plan.pushOutbound || (mergedOut.length > 0 && outboundIndexChunkCount === 0)) {
-          const res = await pushReceiptsDomain('outbound', user.uid, pendingOutbox.outboundCodes);
+          const res = await pushReceiptsDomain(
+            'outbound',
+            user.uid,
+            pendingOutbox.outboundCodes,
+            outboundIndexChunkCount
+          );
           outboundIndexChunkCount = res.indexChunkCount;
           if (res.pushed) pushedChanges = true;
         }
 
         if (plan.pushMaterials || (mergedMats.length > 0 && materialsChunkCount === 0)) {
-          materialsChunkCount = await writeDomainChunks('materials', mergedMats, user.uid, DOMAIN_CHUNK_SIZE);
+          materialsChunkCount = await writeDomainChunks(
+            'materials',
+            mergedMats,
+            user.uid,
+            DOMAIN_CHUNK_SIZE,
+            materialsChunkCount
+          );
           pushedChanges = true;
           bumpMaterials = true;
         }
@@ -2280,6 +2510,14 @@ export const SupabaseSyncService = {
             bumpMaterialsRevision: bumpMaterials,
             userUid: user.uid
           });
+          if (commitRes.conflict) {
+            return {
+              ok: false,
+              pulledChanges,
+              pushedChanges,
+              errorMessage: 'Có thay đổi mới từ thiết bị khác trên Supabase Cloud. Hệ thống sẽ thử đồng bộ lại.'
+            };
+          }
           finalServerRev = commitRes.serverRevision;
         }
 

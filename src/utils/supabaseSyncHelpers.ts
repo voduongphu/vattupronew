@@ -403,3 +403,129 @@ export function injectRuntimeConfigIntoHtml(
   }
   return `${tag}\n${html}`;
 }
+
+export function getSupabaseRequestTimeoutMs(isMobile: boolean): number {
+  return isMobile ? 25_000 : 18_000;
+}
+
+export function createFetchWithTimeout(
+  baseFetch: typeof fetch,
+  timeoutMs: number
+): typeof fetch {
+  const safeTimeoutMs = Math.max(1000, Math.floor(Number(timeoutMs) || 20_000));
+  return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const controller = new AbortController();
+    const externalSignal = init?.signal;
+    let timedOut = false;
+
+    const onExternalAbort = () => {
+      controller.abort((externalSignal as any)?.reason);
+    };
+
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort((externalSignal as any)?.reason);
+      } else {
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      const timeoutErr = new Error('Kết nối Supabase Cloud phản hồi quá chậm (timeout).');
+      timeoutErr.name = 'TimeoutError';
+      controller.abort(timeoutErr);
+    }, safeTimeoutMs);
+
+    try {
+      return await baseFetch(input, {
+        ...init,
+        signal: controller.signal
+      });
+    } catch (err) {
+      if (timedOut) {
+        const timeoutErr = new Error('Kết nối Supabase Cloud phản hồi quá chậm (timeout).');
+        timeoutErr.name = 'TimeoutError';
+        throw timeoutErr;
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+    }
+  };
+}
+
+export function isRetryableSupabaseError(err: unknown): boolean {
+  if (
+    isSupabaseSchemaMissingError(err) ||
+    isSupabasePermissionError(err) ||
+    isSupabaseRateLimitOrQuotaError(err)
+  ) {
+    return false;
+  }
+  const status = Number((err as any)?.status || (err as any)?.statusCode || 0);
+  if (status >= 400 && status < 500 && status !== 408) {
+    return false;
+  }
+  const code = String((err as any)?.code || '').toUpperCase();
+  if (code.startsWith('22') || code.startsWith('23') || code === 'PGRST116') {
+    return false;
+  }
+  return true;
+}
+
+export function buildReceiptDocIdBatches<T extends { docId: string; chunkCount?: number }>(
+  entries: readonly T[],
+  options?: { maxDocs?: number; maxTotalChunks?: number }
+): T[][] {
+  if (!Array.isArray(entries) || entries.length === 0) return [];
+  const maxDocs = Math.max(1, Math.floor(Number(options?.maxDocs) || 20));
+  const maxTotalChunks = Math.max(1, Math.floor(Number(options?.maxTotalChunks) || 200));
+
+  const batches: T[][] = [];
+  let current: T[] = [];
+  let currentChunks = 0;
+
+  for (const entry of entries) {
+    if (!entry?.docId) continue;
+    const entryChunks = Math.max(1, Math.floor(Number(entry.chunkCount) || 0));
+    if (
+      current.length > 0 &&
+      (current.length >= maxDocs || currentChunks + entryChunks > maxTotalChunks)
+    ) {
+      batches.push(current);
+      current = [];
+      currentChunks = 0;
+    }
+    current.push(entry);
+    currentChunks += entryChunks;
+  }
+
+  if (current.length > 0) {
+    batches.push(current);
+  }
+  return batches;
+}
+
+export function estimateCompactPayloadBytes(
+  items: readonly unknown[] | null | undefined,
+  bytesPerItemHint = 280
+): number {
+  if (!Array.isArray(items) || items.length === 0) return 0;
+  const sampleCount = Math.min(2, items.length);
+  let sampleBytes = 0;
+  try {
+    for (let i = 0; i < sampleCount; i++) {
+      const s = JSON.stringify(items[i]);
+      if (s) sampleBytes += s.length;
+    }
+  } catch {
+    sampleBytes = sampleCount * bytesPerItemHint;
+  }
+  const avgItemBytes = sampleCount > 0 ? Math.max(32, Math.round(sampleBytes / sampleCount)) : bytesPerItemHint;
+  return avgItemBytes * items.length;
+}
+
