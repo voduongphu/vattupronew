@@ -4,22 +4,7 @@
 -- Safe to re-run (idempotent)
 -- ============================================================================
 
--- 1. Helper: check if current authenticated user is the bootstrapped admin
-CREATE OR REPLACE FUNCTION public.vtp_is_admin()
-RETURNS BOOLEAN
-LANGUAGE SQL
-STABLE
-AS $$
-  SELECT LOWER(COALESCE(auth.jwt() ->> 'email', '')) = 'voduongphu@gmail.com'
-    OR EXISTS (
-      SELECT 1
-      FROM public.vtp_workspace_members m
-      WHERE m.auth_uid = auth.uid()
-        AND m.role = 'admin'
-    );
-$$;
-
--- 2. Workspaces Manifest Table
+-- 1. Workspaces Manifest Table
 CREATE TABLE IF NOT EXISTS public.vtp_workspaces (
   workspace_id TEXT PRIMARY KEY,
   name TEXT NOT NULL DEFAULT 'Hệ Thống Quản Lý Nhập Xuất Tồn Vật Tư',
@@ -43,7 +28,7 @@ CREATE TABLE IF NOT EXISTS public.vtp_workspaces (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 3. Workspace Members Table
+-- 2. Workspace Members Table
 CREATE TABLE IF NOT EXISTS public.vtp_workspace_members (
   workspace_id TEXT NOT NULL REFERENCES public.vtp_workspaces(workspace_id) ON DELETE CASCADE,
   auth_uid UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -55,7 +40,7 @@ CREATE TABLE IF NOT EXISTS public.vtp_workspace_members (
   PRIMARY KEY (workspace_id, auth_uid)
 );
 
--- 4. Domain Chunks Table (users, users_pii, warehouses, tombstones, osd, materials, inbound_index, outbound_index)
+-- 3. Domain Chunks Table (users, users_pii, warehouses, tombstones, osd, materials, inbound_index, outbound_index)
 CREATE TABLE IF NOT EXISTS public.vtp_domain_chunks (
   workspace_id TEXT NOT NULL REFERENCES public.vtp_workspaces(workspace_id) ON DELETE CASCADE,
   domain TEXT NOT NULL CHECK (
@@ -82,7 +67,7 @@ CREATE TABLE IF NOT EXISTS public.vtp_domain_chunks (
 CREATE INDEX IF NOT EXISTS idx_vtp_domain_chunks_lookup
   ON public.vtp_domain_chunks (workspace_id, domain);
 
--- 5. Receipts Header Table (inbound & outbound)
+-- 4. Receipts Header Table (inbound & outbound)
 CREATE TABLE IF NOT EXISTS public.vtp_receipts (
   workspace_id TEXT NOT NULL REFERENCES public.vtp_workspaces(workspace_id) ON DELETE CASCADE,
   kind TEXT NOT NULL CHECK (kind IN ('inbound', 'outbound')),
@@ -103,7 +88,7 @@ CREATE TABLE IF NOT EXISTS public.vtp_receipts (
 CREATE INDEX IF NOT EXISTS idx_vtp_receipts_code
   ON public.vtp_receipts (workspace_id, kind, code);
 
--- 6. Receipt Item Chunks Table (supports 50,000+ line items per receipt)
+-- 5. Receipt Item Chunks Table (supports 50,000+ line items per receipt)
 CREATE TABLE IF NOT EXISTS public.vtp_receipt_item_chunks (
   workspace_id TEXT NOT NULL REFERENCES public.vtp_workspaces(workspace_id) ON DELETE CASCADE,
   kind TEXT NOT NULL CHECK (kind IN ('inbound', 'outbound')),
@@ -116,7 +101,7 @@ CREATE TABLE IF NOT EXISTS public.vtp_receipt_item_chunks (
   PRIMARY KEY (workspace_id, kind, doc_id, chunk_index)
 );
 
--- 7. Single-Device Active Sessions Table
+-- 6. Single-Device Active Sessions Table
 CREATE TABLE IF NOT EXISTS public.vtp_sessions (
   workspace_id TEXT NOT NULL REFERENCES public.vtp_workspaces(workspace_id) ON DELETE CASCADE,
   session_doc_id TEXT NOT NULL,
@@ -138,7 +123,7 @@ CREATE TABLE IF NOT EXISTS public.vtp_sessions (
   PRIMARY KEY (workspace_id, session_doc_id)
 );
 
--- 8. OSD PDF Attachments (chunked base64/dataUrl)
+-- 7. OSD PDF Attachments (chunked base64/dataUrl)
 CREATE TABLE IF NOT EXISTS public.vtp_osd_attachments (
   workspace_id TEXT NOT NULL REFERENCES public.vtp_workspaces(workspace_id) ON DELETE CASCADE,
   osd_id TEXT NOT NULL,
@@ -153,7 +138,7 @@ CREATE TABLE IF NOT EXISTS public.vtp_osd_attachments (
   PRIMARY KEY (workspace_id, osd_id, chunk_index)
 );
 
--- 9. MGMER Overrides Table
+-- 8. MGMER Overrides Table
 CREATE TABLE IF NOT EXISTS public.vtp_mgmer_overrides (
   workspace_id TEXT NOT NULL REFERENCES public.vtp_workspaces(workspace_id) ON DELETE CASCADE,
   pyc_key TEXT NOT NULL,
@@ -163,7 +148,7 @@ CREATE TABLE IF NOT EXISTS public.vtp_mgmer_overrides (
   PRIMARY KEY (workspace_id, pyc_key)
 );
 
--- 10. User Dashboard Preferences Table
+-- 9. User Dashboard Preferences Table
 CREATE TABLE IF NOT EXISTS public.vtp_user_preferences (
   workspace_id TEXT NOT NULL REFERENCES public.vtp_workspaces(workspace_id) ON DELETE CASCADE,
   pref_key TEXT NOT NULL,
@@ -173,7 +158,7 @@ CREATE TABLE IF NOT EXISTS public.vtp_user_preferences (
   PRIMARY KEY (workspace_id, pref_key)
 );
 
--- 11. Login History Table (per Supabase auth user)
+-- 10. Login History Table (per Supabase auth user)
 CREATE TABLE IF NOT EXISTS public.vtp_login_history (
   workspace_id TEXT NOT NULL REFERENCES public.vtp_workspaces(workspace_id) ON DELETE CASCADE,
   auth_uid TEXT NOT NULL,
@@ -203,6 +188,7 @@ CREATE OR REPLACE FUNCTION public.vtp_commit_manifest(
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY INVOKER
+SET search_path = public
 AS $$
 DECLARE
   v_row public.vtp_workspaces%ROWTYPE;
@@ -260,6 +246,25 @@ END;
 $$;
 
 -- ============================================================================
+-- Helper: check if current authenticated user is Admin (created after tables)
+-- ============================================================================
+CREATE OR REPLACE FUNCTION public.vtp_is_admin()
+RETURNS BOOLEAN
+LANGUAGE SQL
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT LOWER(COALESCE(auth.jwt() ->> 'email', '')) = 'voduongphu@gmail.com'
+    OR EXISTS (
+      SELECT 1
+      FROM public.vtp_workspace_members m
+      WHERE m.auth_uid = auth.uid()
+        AND m.role = 'admin'
+    );
+$$;
+
+-- ============================================================================
 -- Row Level Security (RLS)
 -- ============================================================================
 ALTER TABLE public.vtp_workspaces ENABLE ROW LEVEL SECURITY;
@@ -311,14 +316,14 @@ CREATE POLICY "vtp_members_self_insert"
   ON public.vtp_workspace_members
   FOR INSERT
   TO authenticated
-  WITH CHECK (auth.uid() = auth_uid OR public.vtp_is_admin());
+  WITH CHECK ((auth.uid() = auth_uid AND role <> 'admin') OR public.vtp_is_admin());
 
 CREATE POLICY "vtp_members_self_update"
   ON public.vtp_workspace_members
   FOR UPDATE
   TO authenticated
   USING (auth.uid() = auth_uid OR public.vtp_is_admin())
-  WITH CHECK (auth.uid() = auth_uid OR public.vtp_is_admin());
+  WITH CHECK ((auth.uid() = auth_uid AND role <> 'admin') OR public.vtp_is_admin());
 
 -- Domain chunks: isolate users_pii to Admin only; shared domains accessible to authenticated users
 CREATE POLICY "vtp_domain_chunks_select"
@@ -431,22 +436,24 @@ DO $$
 DECLARE
   t TEXT;
 BEGIN
-  FOREACH t IN ARRAY ARRAY[
-    'vtp_workspaces',
-    'vtp_sessions',
-    'vtp_domain_chunks',
-    'vtp_mgmer_overrides',
-    'vtp_user_preferences'
-  ]
-  LOOP
-    IF NOT EXISTS (
-      SELECT 1
-      FROM pg_publication_tables
-      WHERE pubname = 'supabase_realtime'
-        AND schemaname = 'public'
-        AND tablename = t
-    ) THEN
-      EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I', t);
-    END IF;
-  END LOOP;
+  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+    FOREACH t IN ARRAY ARRAY[
+      'vtp_workspaces',
+      'vtp_sessions',
+      'vtp_domain_chunks',
+      'vtp_mgmer_overrides',
+      'vtp_user_preferences'
+    ]
+    LOOP
+      IF NOT EXISTS (
+        SELECT 1
+        FROM pg_publication_tables
+        WHERE pubname = 'supabase_realtime'
+          AND schemaname = 'public'
+          AND tablename = t
+      ) THEN
+        EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I', t);
+      END IF;
+    END LOOP;
+  END IF;
 END $$;
