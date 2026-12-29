@@ -10,7 +10,8 @@ import {
   isSupabaseRateLimitOrQuotaError,
   isSupabasePermissionError,
   formatSupabaseDbError,
-  hasOAuthCallbackParams
+  hasOAuthCallbackParams,
+  parseOAuthCallbackParams
 } from './supabaseSyncHelpers';
 
 test('normalizeSupabaseConfig validates real URLs and rejects empty or placeholder values', () => {
@@ -106,6 +107,14 @@ test('isSameOriginOAuthMessage strictly enforces same-origin validation', () => 
     isSameOriginOAuthMessage(
       'https://app.example.com',
       'https://app.example.com',
+      { type: 'vtp:supabase-oauth-callback', code: 'pkce-code-123' }
+    ),
+    true
+  );
+  assert.equal(
+    isSameOriginOAuthMessage(
+      'https://app.example.com',
+      'https://app.example.com',
       { type: 'other-event' }
     ),
     false
@@ -149,4 +158,41 @@ test('hasOAuthCallbackParams detects PKCE code, implicit tokens, and OAuth error
   assert.equal(hasOAuthCallbackParams('?error=access_denied', ''), true);
   assert.equal(hasOAuthCallbackParams('', '#access_token=xyz&token_type=bearer'), true);
   assert.equal(hasOAuthCallbackParams('?tab=dashboard', '#section'), false);
+});
+
+test('parseOAuthCallbackParams extracts PKCE code, hash tokens, and error descriptions cleanly', () => {
+  assert.deepEqual(parseOAuthCallbackParams('?code=pkce_999&state=xyz', ''), {
+    hasCallback: true,
+    code: 'pkce_999',
+    accessToken: null,
+    refreshToken: null,
+    error: null
+  });
+  assert.deepEqual(
+    parseOAuthCallbackParams('', '#access_token=at_1&refresh_token=rt_2&token_type=bearer'),
+    {
+      hasCallback: true,
+      code: null,
+      accessToken: 'at_1',
+      refreshToken: 'rt_2',
+      error: null
+    }
+  );
+  assert.deepEqual(
+    parseOAuthCallbackParams('?error=server_error&error_description=Redirect+URL+mismatch', ''),
+    {
+      hasCallback: true,
+      code: null,
+      accessToken: null,
+      refreshToken: null,
+      error: 'Redirect URL mismatch'
+    }
+  );
+  assert.deepEqual(parseOAuthCallbackParams('?tab=overview', '#top'), {
+    hasCallback: false,
+    code: null,
+    accessToken: null,
+    refreshToken: null,
+    error: null
+  });
 });

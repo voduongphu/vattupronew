@@ -3833,6 +3833,12 @@ export const SyncService = {
       try {
         const redirectRes = await SupabaseSyncService.consumePendingGoogleRedirect();
         if (!redirectRes.hasResult || !redirectRes.fbUser || !redirectRes.fbUser.email) {
+          if (redirectRes.errorMessage) {
+            return {
+              success: false,
+              message: redirectRes.errorMessage
+            };
+          }
           return null;
         }
         setResumingRedirectState(true);

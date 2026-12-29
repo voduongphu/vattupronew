@@ -34,9 +34,23 @@ export interface RawSupabaseUserLike {
 }
 
 export interface SupabaseOAuthPopupMessage {
-  type: 'vtp:supabase-oauth-complete' | 'vtp:supabase-oauth-error';
-  error?: string;
+  type:
+    | 'vtp:supabase-oauth-callback'
+    | 'vtp:supabase-oauth-complete'
+    | 'vtp:supabase-oauth-error';
+  code?: string | null;
+  accessToken?: string | null;
+  refreshToken?: string | null;
+  error?: string | null;
   email?: string | null;
+}
+
+export interface ParsedOAuthCallbackParams {
+  hasCallback: boolean;
+  code: string | null;
+  accessToken: string | null;
+  refreshToken: string | null;
+  error: string | null;
 }
 
 const PLACEHOLDER_PATTERN = /your[_-]?project|your[_-]?supabase|my[_-]?supabase|replace[_-]?me|example\.supabase\.co/i;
@@ -155,6 +169,7 @@ export function isSameOriginOAuthMessage(
   }
   const msg = payload as Record<string, unknown>;
   return (
+    msg.type === 'vtp:supabase-oauth-callback' ||
     msg.type === 'vtp:supabase-oauth-complete' ||
     msg.type === 'vtp:supabase-oauth-error'
   );
@@ -264,8 +279,39 @@ export function hasOAuthCallbackParams(search: string, hash: string): boolean {
   return (
     /[?&]code=/.test(s) ||
     /[?&]error=/.test(s) ||
+    /[?&]error_description=/.test(s) ||
     /[#&]access_token=/.test(h) ||
     /[#&]refresh_token=/.test(h) ||
-    /[#&]error=/.test(h)
+    /[#&]error=/.test(h) ||
+    /[#&]error_description=/.test(h)
   );
+}
+
+export function parseOAuthCallbackParams(
+  search: string,
+  hash: string
+): ParsedOAuthCallbackParams {
+  const cleanSearch = String(search || '').replace(/^\?/, '');
+  const cleanHash = String(hash || '').replace(/^#/, '');
+  const searchParams = new URLSearchParams(cleanSearch);
+  const hashParams = new URLSearchParams(cleanHash);
+
+  const code = (searchParams.get('code') || '').trim() || null;
+  const accessToken = (hashParams.get('access_token') || '').trim() || null;
+  const refreshToken = (hashParams.get('refresh_token') || '').trim() || null;
+  const rawError =
+    searchParams.get('error_description') ||
+    hashParams.get('error_description') ||
+    searchParams.get('error') ||
+    hashParams.get('error') ||
+    '';
+  const error = rawError.trim() || null;
+
+  return {
+    hasCallback: Boolean(code || (accessToken && refreshToken) || error),
+    code,
+    accessToken,
+    refreshToken,
+    error
+  };
 }

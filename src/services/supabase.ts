@@ -7,12 +7,15 @@ import {
   isSupabaseRateLimitOrQuotaError,
   formatSupabaseDbError,
   hasOAuthCallbackParams,
+  parseOAuthCallbackParams,
   type CloudAuthUser,
-  type NormalizedSupabaseConfig
+  type NormalizedSupabaseConfig,
+  type SupabaseOAuthPopupMessage
 } from '../utils/supabaseSyncHelpers';
 
 const PENDING_REDIRECT_LOGIN_KEY = 'vtp_pending_google_redirect_login_v1';
 const SUPABASE_STORAGE_KEY = 'vtp-supabase-auth-v1';
+const OAUTH_BROADCAST_CHANNEL = 'vtp-supabase-oauth-v1';
 
 export const supabaseConfig: NormalizedSupabaseConfig = normalizeSupabaseConfig(
   (import.meta as any).env?.VITE_SUPABASE_URL,
@@ -24,7 +27,9 @@ export const supabase: SupabaseClient | null = supabaseConfig.configured
       auth: {
         persistSession: true,
         autoRefreshToken: true,
-        detectSessionInUrl: true,
+        // Tự xử lý OAuth callback 1 lần duy nhất để tránh race-condition đổi PKCE code 2 lần
+        // và hỗ trợ chuyển tiếp code từ popup về iframe (tránh lỗi Storage Partitioning trên Chrome).
+        detectSessionInUrl: false,
         flowType: 'pkce',
         storageKey: SUPABASE_STORAGE_KEY
       }
@@ -94,67 +99,124 @@ function cleanOAuthParamsFromUrl(): void {
   }
 }
 
-async function handleOAuthPopupCallbackIfNeeded(): Promise<void> {
-  if (typeof window === 'undefined' || !supabase) return;
-  const isPopup = Boolean(window.opener && window.opener !== window);
-  const hasParams = hasOAuthCallbackParams(window.location.search, window.location.hash);
-  if (!isPopup || !hasParams) return;
+let urlCallbackExchangePromise: Promise<CloudAuthUser | null> | null = null;
+let lastRedirectAuthError: string | null = null;
+
+export function consumeLastRedirectAuthError(): string | null {
+  const err = lastRedirectAuthError;
+  lastRedirectAuthError = null;
+  return err;
+}
+
+function isOAuthPopupWindow(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return (
+      Boolean(window.opener && window.opener !== window) ||
+      window.name === 'vtp_supabase_google_oauth'
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function handleOAuthPopupCallbackIfNeeded(): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  const parsed = parseOAuthCallbackParams(window.location.search, window.location.hash);
+  if (!parsed.hasCallback || !isOAuthPopupWindow()) return false;
+
+  const payload: SupabaseOAuthPopupMessage = {
+    type: 'vtp:supabase-oauth-callback',
+    code: parsed.code,
+    accessToken: parsed.accessToken,
+    refreshToken: parsed.refreshToken,
+    error: parsed.error
+  };
+
+  let delivered = false;
+  try {
+    if (window.opener && window.opener !== window) {
+      window.opener.postMessage(payload, window.location.origin);
+      delivered = true;
+    }
+  } catch {
+    // ignore postMessage error
+  }
 
   try {
-    const url = new URL(window.location.href);
-    const errDesc = url.searchParams.get('error_description') || url.searchParams.get('error');
-    if (errDesc) {
-      window.opener.postMessage(
-        { type: 'vtp:supabase-oauth-error', error: errDesc },
-        window.location.origin
-      );
-      window.close();
-      return;
+    if (typeof BroadcastChannel !== 'undefined') {
+      const bc = new BroadcastChannel(OAUTH_BROADCAST_CHANNEL);
+      bc.postMessage(payload);
+      bc.close();
+      delivered = true;
     }
+  } catch {
+    // ignore BroadcastChannel error
+  }
 
-    const code = url.searchParams.get('code');
-    if (code) {
-      const { data, error } = await supabase.auth.exchangeCodeForSession(code);
-      if (error) {
-        window.opener.postMessage(
-          { type: 'vtp:supabase-oauth-error', error: error.message },
-          window.location.origin
-        );
-      } else {
-        updateCachedSession(data.session || null);
-        window.opener.postMessage(
-          {
-            type: 'vtp:supabase-oauth-complete',
-            email: data.session?.user?.email || null
-          },
-          window.location.origin
-        );
-      }
-      window.close();
-      return;
-    }
+  cleanOAuthParamsFromUrl();
 
-    const { data } = await supabase.auth.getSession();
-    updateCachedSession(data.session || null);
-    window.opener.postMessage(
-      {
-        type: 'vtp:supabase-oauth-complete',
-        email: data.session?.user?.email || null
-      },
-      window.location.origin
-    );
-    window.close();
-  } catch (err: any) {
+  if (delivered) {
     try {
-      window.opener.postMessage(
-        { type: 'vtp:supabase-oauth-error', error: err?.message || String(err) },
-        window.location.origin
-      );
       window.close();
     } catch {
       // ignore
     }
+    return true;
   }
+
+  return false;
+}
+
+async function exchangeCurrentUrlOAuthCallbackOnce(): Promise<CloudAuthUser | null> {
+  if (typeof window === 'undefined' || !supabase) return null;
+  if (urlCallbackExchangePromise) return urlCallbackExchangePromise;
+
+  const parsed = parseOAuthCallbackParams(window.location.search, window.location.hash);
+  if (!parsed.hasCallback) return null;
+
+  urlCallbackExchangePromise = (async () => {
+    try {
+      if (parsed.error) {
+        lastRedirectAuthError = parsed.error;
+        cleanOAuthParamsFromUrl();
+        return null;
+      }
+      if (parsed.code) {
+        const { data, error } = await supabase.auth.exchangeCodeForSession(parsed.code);
+        cleanOAuthParamsFromUrl();
+        if (error) {
+          lastRedirectAuthError = error.message;
+          return null;
+        }
+        const mapped = updateCachedSession(data.session || null);
+        notifyAuthListeners(mapped);
+        return mapped;
+      }
+      if (parsed.accessToken && parsed.refreshToken) {
+        const { data, error } = await supabase.auth.setSession({
+          access_token: parsed.accessToken,
+          refresh_token: parsed.refreshToken
+        });
+        cleanOAuthParamsFromUrl();
+        if (error) {
+          lastRedirectAuthError = error.message;
+          return null;
+        }
+        const mapped = updateCachedSession(data.session || null);
+        notifyAuthListeners(mapped);
+        return mapped;
+      }
+      cleanOAuthParamsFromUrl();
+      return null;
+    } catch (err: any) {
+      lastRedirectAuthError = err?.message || String(err);
+      cleanOAuthParamsFromUrl();
+      return null;
+    }
+  })();
+
+  return urlCallbackExchangePromise;
 }
 
 export function initSupabaseAuthTracking(): Promise<CloudAuthUser | null> {
@@ -168,7 +230,11 @@ export function initSupabaseAuthTracking(): Promise<CloudAuthUser | null> {
       return null;
     }
 
-    await handleOAuthPopupCallbackIfNeeded();
+    const handledInPopup = await handleOAuthPopupCallbackIfNeeded();
+    if (handledInPopup) {
+      authInitialized = true;
+      return cachedCloudUser;
+    }
 
     supabase.auth.onAuthStateChange((_event, session) => {
       const mapped = updateCachedSession(session);
@@ -177,11 +243,13 @@ export function initSupabaseAuthTracking(): Promise<CloudAuthUser | null> {
     });
 
     try {
+      const exchanged = await exchangeCurrentUrlOAuthCallbackOnce();
+      if (exchanged) {
+        authInitialized = true;
+        return exchanged;
+      }
       const { data } = await supabase.auth.getSession();
       const mapped = updateCachedSession(data.session || null);
-      if (typeof window !== 'undefined' && hasOAuthCallbackParams(window.location.search, window.location.hash)) {
-        cleanOAuthParamsFromUrl();
-      }
       authInitialized = true;
       notifyAuthListeners(mapped);
       return mapped;
@@ -325,31 +393,14 @@ export function hasPendingGoogleRedirectFlag(): boolean {
 export async function consumeSupabaseRedirectResult(): Promise<CloudAuthUser | null> {
   if (typeof window === 'undefined' || !supabase) return null;
 
-  const hasParams = hasOAuthCallbackParams(window.location.search, window.location.hash);
-  if (hasParams) {
-    try {
-      const url = new URL(window.location.href);
-      const code = url.searchParams.get('code');
-      if (code) {
-        const { data } = await supabase.auth.exchangeCodeForSession(code);
-        cleanOAuthParamsFromUrl();
-        if (data.session) {
-          const mapped = updateCachedSession(data.session);
-          notifyAuthListeners(mapped);
-          return mapped;
-        }
-      }
-    } catch {
-      cleanOAuthParamsFromUrl();
-    }
+  await initSupabaseAuthTracking();
+  const exchanged = await exchangeCurrentUrlOAuthCallbackOnce();
+  if (exchanged) {
+    return exchanged;
   }
 
-  await initSupabaseAuthTracking();
   const { data } = await supabase.auth.getSession();
   const mapped = updateCachedSession(data.session || null);
-  if (hasParams) {
-    cleanOAuthParamsFromUrl();
-  }
   return mapped;
 }
 
@@ -375,7 +426,9 @@ export async function signInWithGoogleSupabase(options?: {
     queryParams.prompt = 'select_account';
   }
 
-  const preferPopup = isInIframe() || !isLikelyMobileDevice();
+  // Chỉ dùng Popup khi ứng dụng chạy bên trong iframe (vì Google chặn tải trong iframe).
+  // Khi mở trực tiếp trên tab trình duyệt (máy tính/điện thoại), dùng chuyển hướng chuẩn PKCE để tránh hoàn toàn lỗi chặn popup & COOP.
+  const preferPopup = isInIframe();
 
   if (preferPopup) {
     // Mở cửa sổ popup ngay trong call-stack sự kiện click để không bị trình duyệt chặn
@@ -408,25 +461,29 @@ export async function signInWithGoogleSupabase(options?: {
     }
 
     if (!popup || popup.closed) {
-      if (!isInIframe()) {
-        markPendingGoogleRedirectLogin(
-          Boolean(options?.forceLogoutOtherDevice),
-          options?.mode || 'login'
-        );
-        window.location.assign(data.url);
-        return { redirected: true };
-      }
       const blockedErr = new Error('Popup blocked');
       (blockedErr as any).code = 'popup-blocked';
       throw blockedErr;
     }
 
+    const popupOpenedAtMs = Date.now();
     popup.location.href = data.url;
 
     const user = await new Promise<CloudAuthUser>((resolve, reject) => {
       let settled = false;
+      let handlingCallback = false;
+      let bc: BroadcastChannel | null = null;
+
       const cleanup = () => {
         window.removeEventListener('message', onMessage);
+        if (bc) {
+          try {
+            bc.close();
+          } catch {
+            // ignore
+          }
+          bc = null;
+        }
         clearInterval(pollTimer);
         clearTimeout(timeoutTimer);
         authSub.data.subscription.unsubscribe();
@@ -444,22 +501,108 @@ export async function signInWithGoogleSupabase(options?: {
         }
       };
 
+      const processCallbackPayload = async (msg: SupabaseOAuthPopupMessage) => {
+        if (settled || handlingCallback) return;
+        if (msg.type === 'vtp:supabase-oauth-error') {
+          settled = true;
+          cleanup();
+          reject(new Error(msg.error || 'Đăng nhập Google qua Supabase Auth thất bại.'));
+          return;
+        }
+        if (msg.type === 'vtp:supabase-oauth-complete') {
+          await finishWithSession();
+          return;
+        }
+        if (msg.type === 'vtp:supabase-oauth-callback') {
+          handlingCallback = true;
+          try {
+            if (msg.error) {
+              settled = true;
+              cleanup();
+              reject(new Error(msg.error));
+              return;
+            }
+            if (msg.code) {
+              const { data: exData, error: exErr } = await supabase.auth.exchangeCodeForSession(
+                msg.code
+              );
+              if (exErr) {
+                settled = true;
+                cleanup();
+                reject(exErr);
+                return;
+              }
+              const mapped = updateCachedSession(exData.session || null);
+              if (mapped && mapped.email) {
+                settled = true;
+                cleanup();
+                notifyAuthListeners(mapped);
+                resolve(mapped);
+                return;
+              }
+            } else if (msg.accessToken && msg.refreshToken) {
+              const { data: setData, error: setErr } = await supabase.auth.setSession({
+                access_token: msg.accessToken,
+                refresh_token: msg.refreshToken
+              });
+              if (setErr) {
+                settled = true;
+                cleanup();
+                reject(setErr);
+                return;
+              }
+              const mapped = updateCachedSession(setData.session || null);
+              if (mapped && mapped.email) {
+                settled = true;
+                cleanup();
+                notifyAuthListeners(mapped);
+                resolve(mapped);
+                return;
+              }
+            }
+            await finishWithSession();
+            if (!settled) {
+              settled = true;
+              cleanup();
+              reject(new Error('Không nhận được phiên đăng nhập hợp lệ sau khi xác thực Google.'));
+            }
+          } catch (err) {
+            if (!settled) {
+              settled = true;
+              cleanup();
+              reject(err);
+            }
+          } finally {
+            handlingCallback = false;
+          }
+        }
+      };
+
       const onMessage = (event: MessageEvent) => {
         if (!isSameOriginOAuthMessage(event.origin, window.location.origin, event.data)) {
           return;
         }
-        if (event.data.type === 'vtp:supabase-oauth-error') {
-          if (!settled) {
-            settled = true;
-            cleanup();
-            reject(new Error(event.data.error || 'Đăng nhập Google qua Supabase Auth thất bại.'));
-          }
-          return;
-        }
-        if (event.data.type === 'vtp:supabase-oauth-complete') {
-          void finishWithSession();
-        }
+        void processCallbackPayload(event.data);
       };
+
+      try {
+        if (typeof BroadcastChannel !== 'undefined') {
+          bc = new BroadcastChannel(OAUTH_BROADCAST_CHANNEL);
+          bc.onmessage = (ev: MessageEvent) => {
+            if (
+              ev.data &&
+              typeof ev.data === 'object' &&
+              (ev.data.type === 'vtp:supabase-oauth-callback' ||
+                ev.data.type === 'vtp:supabase-oauth-complete' ||
+                ev.data.type === 'vtp:supabase-oauth-error')
+            ) {
+              void processCallbackPayload(ev.data as SupabaseOAuthPopupMessage);
+            }
+          };
+        }
+      } catch {
+        // ignore BroadcastChannel setup error
+      }
 
       const authSub = supabase.auth.onAuthStateChange((_ev, session) => {
         const mapped = updateCachedSession(session);
@@ -479,22 +622,31 @@ export async function signInWithGoogleSupabase(options?: {
       window.addEventListener('message', onMessage);
 
       const pollTimer = setInterval(() => {
-        if (settled) return;
+        if (settled || handlingCallback) return;
         if (popup.closed) {
-          // Chờ thêm 500ms để đồng bộ localStorage từ popup trước khi báo người dùng đã đóng cửa sổ
+          // Chờ thêm 800ms để nhận postMessage/BroadcastChannel từ popup trước khi kết luận đã đóng
           setTimeout(async () => {
-            if (settled) return;
+            if (settled || handlingCallback) return;
             await finishWithSession();
-            if (!settled) {
+            if (!settled && !handlingCallback) {
               settled = true;
               cleanup();
-              const closedErr = new Error('Popup closed by user');
-              (closedErr as any).code = 'popup-closed-by-user';
-              reject(closedErr);
+              const elapsedMs = Date.now() - popupOpenedAtMs;
+              if (elapsedMs < 3500) {
+                const oauthErr = new Error(
+                  'Cửa sổ Google bị gián đoạn ngay sau khi mở (thường do lỗi Google OAuth "Error 400: redirect_uri_mismatch" hoặc bạn vừa đóng cửa sổ). Hãy kiểm tra lại Authorized redirect URI trên Google Cloud Console.'
+                );
+                (oauthErr as any).code = 'oauth-popup-interrupted';
+                reject(oauthErr);
+              } else {
+                const closedErr = new Error('Popup closed by user');
+                (closedErr as any).code = 'popup-closed-by-user';
+                reject(closedErr);
+              }
             }
-          }, 500);
+          }, 800);
         }
-      }, 400);
+      }, 450);
 
       const timeoutTimer = setTimeout(() => {
         if (!settled) {

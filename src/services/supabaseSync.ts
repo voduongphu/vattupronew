@@ -13,6 +13,7 @@ import {
   signInWithGoogleSupabase,
   signOutAndPurgeSupabaseAuth,
   consumeSupabaseRedirectResult,
+  consumeLastRedirectAuthError,
   peekPendingGoogleRedirectLogin,
   clearPendingGoogleRedirectLogin,
   hasPendingGoogleRedirectFlag,
@@ -1653,6 +1654,7 @@ export const SupabaseSyncService = {
     fbUser?: CloudAuthUser;
     forceLogoutOtherDevice?: boolean;
     redirectMode?: 'login' | 'cloud_connect';
+    errorMessage?: string;
   }> {
     if (isInIframe() || !isSupabaseConfigured()) {
       return { hasResult: false };
@@ -1660,7 +1662,16 @@ export const SupabaseSyncService = {
     const pendingMeta = peekPendingGoogleRedirectLogin();
     try {
       const user = await consumeSupabaseRedirectResult();
+      const redirectErr = consumeLastRedirectAuthError();
       if (!user || !user.email) {
+        if (redirectErr) {
+          const msg = classifySupabaseAuthError(
+            redirectErr,
+            typeof window !== 'undefined' ? window.location.host : 'tên miền hiện tại'
+          );
+          emitCloudState({ status: 'disconnected', errorMessage: msg });
+          return { hasResult: false, errorMessage: msg };
+        }
         return { hasResult: false };
       }
       unpauseForManualRetry();
