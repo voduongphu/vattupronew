@@ -86,6 +86,7 @@ import {
   computeInboundDomainDigest,
   computeOutboundDomainDigest,
   encodeMetaDigestV2,
+  parseMetaDigestV2,
   computeDomainSyncPlan,
   createEmptyPendingOutbox,
   sanitizePendingOutbox,
@@ -118,7 +119,12 @@ import {
   isSupabaseSchemaMissingError,
   isRetryableSupabaseError,
   buildReceiptDocIdBatches,
-  estimateCompactPayloadBytes
+  estimateCompactPayloadBytes,
+  computeProtectedLocalCodes,
+  mergeReceiptIndexEntriesPreservingCloud,
+  shouldCommitWorkspaceManifest,
+  buildCommittedMetaDigestParts,
+  type PushedDomainsMap
 } from '../utils/supabaseSyncHelpers';
 
 export type CloudConnectionStatus =
@@ -875,6 +881,7 @@ async function pullMetaFromCloud(
     pullWarehouses: boolean;
     pullTombstones: boolean;
     pullOsd: boolean;
+    replaceTombstones?: boolean;
   }
 ): Promise<boolean> {
   let pulled = false;
@@ -912,12 +919,15 @@ async function pullMetaFromCloud(
   }
 
   if (remoteUsers || remoteWarehouses || remoteTombstones) {
-    StorageService.applyRemoteMeta({
+    const metaChanged = StorageService.applyRemoteMeta({
       users: remoteUsers,
       warehouses: remoteWarehouses,
-      tombstones: remoteTombstones
+      tombstones: remoteTombstones,
+      replaceTombstones: Boolean(flags.replaceTombstones && remoteTombstones)
     });
-    pulled = true;
+    if (metaChanged) {
+      pulled = true;
+    }
   }
 
   if (flags.pullOsd) {
@@ -934,7 +944,13 @@ async function pullMetaFromCloud(
   return pulled;
 }
 
-async function pullReceiptsDomain(kind: 'inbound' | 'outbound'): Promise<boolean> {
+async function pullReceiptsDomain(
+  kind: 'inbound' | 'outbound',
+  options?: {
+    dirtyFlag?: boolean;
+    dirtyCodes?: readonly string[];
+  }
+): Promise<boolean> {
   if (!supabase) return false;
   const indexDomain = kind === 'inbound' ? 'inbound_index' : 'outbound_index';
   const indexEntries = await fetchDomainChunks<CloudReceiptIndexEntry>(indexDomain);
@@ -944,10 +960,24 @@ async function pullReceiptsDomain(kind: 'inbound' | 'outbound'): Promise<boolean
   const localReceipts =
     kind === 'inbound' ? StorageService.getInboundReceipts() : StorageService.getOutboundReceipts();
 
+  const authoritativeCodes = new Set<string>();
+  for (const entry of indexEntries) {
+    const code = normKey(entry.code);
+    if (code) authoritativeCodes.add(code);
+  }
+  const { allowPrune, protectedCodes } = computeProtectedLocalCodes(
+    Boolean(options?.dirtyFlag),
+    options?.dirtyCodes
+  );
+
   const localDigestByCode = new Map<string, string>();
+  let hasExtraLocalToPrune = false;
   for (const r of localReceipts) {
     const code = normKey(kind === 'inbound' ? (r as InboundReceipt).receiptCode : (r as OutboundReceipt).issueCode);
     if (!code) continue;
+    if (allowPrune && !authoritativeCodes.has(code) && !protectedCodes.has(code)) {
+      hasExtraLocalToPrune = true;
+    }
     const d =
       kind === 'inbound'
         ? computeInboundReceiptDigest(r as InboundReceipt)
@@ -964,7 +994,7 @@ async function pullReceiptsDomain(kind: 'inbound' | 'outbound'): Promise<boolean
     return !localDigest || localDigest !== entry.digest;
   });
 
-  if (missingOrChanged.length === 0) return false;
+  if (missingOrChanged.length === 0 && !hasExtraLocalToPrune) return false;
 
   const isMobile = isLikelyMobileDevice();
   const headerBatchSize = isMobile ? 20 : 40;
@@ -1089,14 +1119,19 @@ async function pullReceiptsDomain(kind: 'inbound' | 'outbound'): Promise<boolean
     fetchedReceipts.push(baseReceipt as InboundReceipt | OutboundReceipt);
   }
 
-  if (fetchedReceipts.length === 0) return false;
+  if (fetchedReceipts.length === 0 && !hasExtraLocalToPrune) return false;
+
+  const applyOpts = {
+    authoritativeCodes,
+    protectedCodes,
+    pruneMissingAuthoritative: allowPrune,
+    skipLocalRepair: true
+  };
 
   if (kind === 'inbound') {
-    StorageService.applyRemoteInboundReceipts(fetchedReceipts as InboundReceipt[]);
-  } else {
-    StorageService.applyRemoteOutboundReceipts(fetchedReceipts as OutboundReceipt[]);
+    return StorageService.applyRemoteInboundReceipts(fetchedReceipts as InboundReceipt[], applyOpts);
   }
-  return true;
+  return StorageService.applyRemoteOutboundReceipts(fetchedReceipts as OutboundReceipt[], applyOpts);
 }
 
 async function pushReceiptsDomain(
@@ -1109,6 +1144,7 @@ async function pushReceiptsDomain(
 
   const localList =
     kind === 'inbound' ? StorageService.getInboundReceipts() : StorageService.getOutboundReceipts();
+  const tombstones = StorageService.getTombstones();
   const indexDomain = kind === 'inbound' ? 'inbound_index' : 'outbound_index';
   const existingIndex = await fetchDomainChunks<CloudReceiptIndexEntry>(indexDomain);
   const existingDigestByCode = new Map<string, string>();
@@ -1123,7 +1159,7 @@ async function pushReceiptsDomain(
   const headerOnlySet = kind === 'inbound' ? headerOnlyInboundCodes : headerOnlyOutboundCodes;
 
   const toUpload: Array<InboundReceipt | OutboundReceipt> = [];
-  const nextIndexEntries: CloudReceiptIndexEntry[] = [];
+  const localIndexEntries: CloudReceiptIndexEntry[] = [];
 
   for (const r of localList) {
     const code = normKey(kind === 'inbound' ? (r as InboundReceipt).receiptCode : (r as OutboundReceipt).issueCode);
@@ -1136,7 +1172,7 @@ async function pushReceiptsDomain(
     const chunkCount = items.length > 0 ? Math.ceil(items.length / RECEIPT_ITEM_CHUNK_SIZE) : 0;
     const docId = makeSafeDocId(kind === 'inbound' ? 'in' : 'out', code);
 
-    nextIndexEntries.push({
+    localIndexEntries.push({
       docId,
       code,
       id: r.id,
@@ -1152,6 +1188,14 @@ async function pushReceiptsDomain(
       toUpload.push(r);
     }
   }
+
+  // Preserve remote Cloud index entries absent locally unless explicitly tombstoned,
+  // preventing a partial client from silently dropping other users' receipts.
+  const nextIndexEntries = mergeReceiptIndexEntriesPreservingCloud(
+    existingIndex,
+    localIndexEntries,
+    tombstones[kind]
+  );
 
   const nowIso = new Date().toISOString();
   const isMobile = isLikelyMobileDevice();
@@ -1247,14 +1291,22 @@ async function pushReceiptsDomain(
     );
   }
 
-  const indexChunkCount = await writeDomainChunks(
-    indexDomain,
-    nextIndexEntries,
-    userUid,
-    DOMAIN_CHUNK_SIZE,
-    prevIndexChunkCount
-  );
-  return { pushed: toUpload.length > 0 || existingIndex.length !== nextIndexEntries.length, indexChunkCount };
+  const indexChanged =
+    existingIndex.length !== nextIndexEntries.length ||
+    nextIndexEntries.some((e) => existingDigestByCode.get(normKey(e.code)) !== e.digest);
+  const didPush = toUpload.length > 0 || indexChanged;
+
+  const indexChunkCount =
+    didPush || !prevIndexChunkCount
+      ? await writeDomainChunks(
+          indexDomain,
+          nextIndexEntries,
+          userUid,
+          DOMAIN_CHUNK_SIZE,
+          prevIndexChunkCount
+        )
+      : prevIndexChunkCount;
+  return { pushed: didPush, indexChunkCount };
 }
 
 async function commitWorkspaceManifest(params: {
@@ -2233,6 +2285,7 @@ export const SupabaseSyncService = {
           };
         }
 
+        const outboxAtStart = pendingOutbox;
         const localUsers = StorageService.getUsers();
         const localWhs = StorageService.getWarehouses();
         const localTombstones = StorageService.getTombstones();
@@ -2279,13 +2332,13 @@ export const SupabaseSyncService = {
             materials: localMats.length
           },
           dirty: {
-            users: pendingOutbox.users,
-            warehouses: pendingOutbox.warehouses,
-            tombstones: pendingOutbox.tombstones,
-            osd: pendingOutbox.osd,
-            inbound: pendingOutbox.inbound,
-            outbound: pendingOutbox.outbound,
-            materials: pendingOutbox.materials
+            users: outboxAtStart.users,
+            warehouses: outboxAtStart.warehouses,
+            tombstones: outboxAtStart.tombstones,
+            osd: outboxAtStart.osd,
+            inbound: outboxAtStart.inbound,
+            outbound: outboxAtStart.outbound,
+            materials: outboxAtStart.materials
           },
           adminMissingPii:
             isCloudAdmin(user) && localUsers.some((u) => Boolean(u.emailDigest) && !u.email),
@@ -2316,7 +2369,8 @@ export const SupabaseSyncService = {
             pullUsers: plan.pullUsers,
             pullWarehouses: plan.pullWarehouses,
             pullTombstones: plan.pullTombstones,
-            pullOsd: false
+            pullOsd: false,
+            replaceTombstones: plan.pullTombstones && !outboxAtStart.tombstones
           });
           if (metaPulled) pulledChanges = true;
         }
@@ -2333,10 +2387,20 @@ export const SupabaseSyncService = {
           );
         }
         if (plan.pullInbound) {
-          pullTasks.push(() => pullReceiptsDomain('inbound'));
+          pullTasks.push(() =>
+            pullReceiptsDomain('inbound', {
+              dirtyFlag: outboxAtStart.inbound,
+              dirtyCodes: outboxAtStart.inboundCodes
+            })
+          );
         }
         if (plan.pullOutbound) {
-          pullTasks.push(() => pullReceiptsDomain('outbound'));
+          pullTasks.push(() =>
+            pullReceiptsDomain('outbound', {
+              dirtyFlag: outboxAtStart.outbound,
+              dirtyCodes: outboxAtStart.outboundCodes
+            })
+          );
         }
         if (plan.pullMaterials) {
           pullTasks.push(async () => {
@@ -2390,6 +2454,15 @@ export const SupabaseSyncService = {
 
         let bumpMeta = false;
         let bumpMaterials = false;
+        const pushedDomains: PushedDomainsMap = {
+          users: false,
+          warehouses: false,
+          tombstones: false,
+          osd: false,
+          inbound: false,
+          outbound: false,
+          materials: false
+        };
 
         if (plan.pushUsers || (mergedUsers.length > 0 && accountChunkCount === 0)) {
           const sharedUsers = mergedUsers.map(stripUserPiiForSharedChunk);
@@ -2406,6 +2479,7 @@ export const SupabaseSyncService = {
               .map((u) => ({ id: u.id, email: u.email }));
             await writeDomainChunks('users_pii', piiRows, user.uid, DOMAIN_CHUNK_SIZE);
           }
+          pushedDomains.users = true;
           pushedChanges = true;
           bumpMeta = true;
         }
@@ -2418,6 +2492,7 @@ export const SupabaseSyncService = {
             DOMAIN_CHUNK_SIZE,
             warehouseChunkCount
           );
+          pushedDomains.warehouses = true;
           pushedChanges = true;
           bumpMeta = true;
         }
@@ -2439,6 +2514,7 @@ export const SupabaseSyncService = {
             if (tombErr) throw tombErr;
           });
           tombstoneChunkCount = 1;
+          pushedDomains.tombstones = true;
           pushedChanges = true;
           bumpMeta = true;
         }
@@ -2446,6 +2522,7 @@ export const SupabaseSyncService = {
         if (plan.pushOsd) {
           const cleanOsd = mergedOsd.map(stripOsdPdfData);
           await writeDomainChunks('osd', cleanOsd, user.uid, DOMAIN_CHUNK_SIZE);
+          pushedDomains.osd = true;
           pushedChanges = true;
           bumpMeta = true;
         }
@@ -2454,22 +2531,28 @@ export const SupabaseSyncService = {
           const res = await pushReceiptsDomain(
             'inbound',
             user.uid,
-            pendingOutbox.inboundCodes,
+            outboxAtStart.inboundCodes,
             inboundIndexChunkCount
           );
           inboundIndexChunkCount = res.indexChunkCount;
-          if (res.pushed) pushedChanges = true;
+          if (res.pushed) {
+            pushedDomains.inbound = true;
+            pushedChanges = true;
+          }
         }
 
         if (plan.pushOutbound || (mergedOut.length > 0 && outboundIndexChunkCount === 0)) {
           const res = await pushReceiptsDomain(
             'outbound',
             user.uid,
-            pendingOutbox.outboundCodes,
+            outboxAtStart.outboundCodes,
             outboundIndexChunkCount
           );
           outboundIndexChunkCount = res.indexChunkCount;
-          if (res.pushed) pushedChanges = true;
+          if (res.pushed) {
+            pushedDomains.outbound = true;
+            pushedChanges = true;
+          }
         }
 
         if (plan.pushMaterials || (mergedMats.length > 0 && materialsChunkCount === 0)) {
@@ -2480,26 +2563,34 @@ export const SupabaseSyncService = {
             DOMAIN_CHUNK_SIZE,
             materialsChunkCount
           );
+          pushedDomains.materials = true;
           pushedChanges = true;
           bumpMaterials = true;
         }
 
-        const nextMetaDigest = encodeMetaDigestV2({
-          u: nextDigests.u,
-          w: nextDigests.w,
-          t: nextDigests.t,
-          o: nextDigests.o,
-          in: nextDigests.in,
-          out: nextDigests.out
+        const remoteV2 = parseMetaDigestV2(wsManifest.meta_digest);
+        const committedMetaParts = buildCommittedMetaDigestParts({
+          remoteV2,
+          nextDigests,
+          pushedDomains
         });
+        const nextMetaDigest = encodeMetaDigestV2(committedMetaParts);
+        const committedMaterialsDigest = pushedDomains.materials
+          ? nextDigests.materials
+          : wsManifest.materials_digest || nextDigests.materials;
+        const committedMaterialsCount = pushedDomains.materials
+          ? mergedMats.length
+          : Number(wsManifest.materials_count) || mergedMats.length;
 
         let finalServerRev = Number(wsManifest.server_revision) || 0;
-        if (pushedChanges || nextMetaDigest !== wsManifest.meta_digest) {
+        let finalManifestMetaDigest = wsManifest.meta_digest;
+        let finalManifestMaterialsDigest = wsManifest.materials_digest;
+        if (shouldCommitWorkspaceManifest({ pushedChanges, pushedDomains })) {
           const commitRes = await commitWorkspaceManifest({
             expectedServerRevision: finalServerRev,
             metaDigest: nextMetaDigest,
-            materialsDigest: nextDigests.materials,
-            materialsCount: mergedMats.length,
+            materialsDigest: committedMaterialsDigest,
+            materialsCount: committedMaterialsCount,
             materialsChunkCount,
             accountChunkCount,
             warehouseChunkCount,
@@ -2519,27 +2610,34 @@ export const SupabaseSyncService = {
             };
           }
           finalServerRev = commitRes.serverRevision;
+          finalManifestMetaDigest = nextMetaDigest;
+          finalManifestMaterialsDigest = committedMaterialsDigest;
         }
 
-        writePendingOutbox(
-          clearPendingOutboxDomains(pendingOutbox, {
-            users: true,
-            warehouses: true,
-            tombstones: true,
-            osd: true,
-            materials: true,
-            inbound: true,
-            outbound: true
-          })
-        );
+        const outboxChangedDuringSync = pendingOutbox.updatedAtMs !== outboxAtStart.updatedAtMs;
+        if (!outboxChangedDuringSync) {
+          writePendingOutbox(
+            clearPendingOutboxDomains(pendingOutbox, {
+              users: !plan.pushUsers || pushedDomains.users,
+              warehouses: !plan.pushWarehouses || pushedDomains.warehouses,
+              tombstones: !plan.pushTombstones || pushedDomains.tombstones,
+              osd: !plan.pushOsd || pushedDomains.osd,
+              materials: !plan.pushMaterials || Boolean(pushedDomains.materials),
+              inbound: !plan.pushInbound || pushedDomains.inbound,
+              outbound: !plan.pushOutbound || pushedDomains.outbound
+            })
+          );
+        }
 
-        writeCheckpoint(user.uid, {
-          serverRevision: finalServerRev,
-          metaDigest: nextMetaDigest,
-          materialsDigest: nextDigests.materials,
-          osdDigest: nextDigests.o,
-          syncedAtMs: Date.now()
-        });
+        if (!outboxChangedDuringSync) {
+          writeCheckpoint(user.uid, {
+            serverRevision: finalServerRev,
+            metaDigest: finalManifestMetaDigest,
+            materialsDigest: finalManifestMaterialsDigest,
+            osdDigest: nextDigests.o,
+            syncedAtMs: Date.now()
+          });
+        }
 
         // Sync active dashboard preferences quietly
         void syncUserPreferenceDoc(user).catch(() => {});

@@ -61,6 +61,10 @@ import {
   MAX_LOCAL_LOGIN_HISTORY,
   mergeLoginHistoryEntries
 } from '../utils/loginHistory';
+import {
+  areTombstoneMapsEqual,
+  pruneReceiptsNotInAuthoritativeSet
+} from '../utils/supabaseSyncHelpers';
 
 function getLocalActorId(): string {
   try {
@@ -3368,13 +3372,36 @@ export const StorageService = {
     users?: User[];
     warehouses?: Warehouse[];
     tombstones?: Partial<TombstoneMap>;
+    replaceTombstones?: boolean;
   }): boolean {
     let anyChanged = false;
-    const tombstones = this.getTombstones();
+    let tombstones = this.getTombstones();
+    let tombstonesChanged = false;
 
-    if (payload.tombstones && mergeTombstones(tombstones, payload.tombstones)) {
-      this.saveTombstones(tombstones);
-      anyChanged = true;
+    if (payload.tombstones) {
+      if (payload.replaceTombstones) {
+        const nextTombstones: TombstoneMap = {
+          inbound: { ...(payload.tombstones.inbound || {}) },
+          outbound: { ...(payload.tombstones.outbound || {}) },
+          materials: { ...(payload.tombstones.materials || {}) },
+          warehouses: { ...(payload.tombstones.warehouses || {}) },
+          users: { ...(payload.tombstones.users || {}) },
+          osd: { ...(payload.tombstones.osd || {}) }
+        };
+        if (!areTombstoneMapsEqual(tombstones, nextTombstones)) {
+          tombstones = nextTombstones;
+          this.saveTombstones(tombstones);
+          tombstonesChanged = true;
+          anyChanged = true;
+        }
+      } else if (mergeTombstones(tombstones, payload.tombstones)) {
+        this.saveTombstones(tombstones);
+        tombstonesChanged = true;
+        anyChanged = true;
+      }
+    }
+
+    if (tombstonesChanged) {
 
       // Dọn dẹp các bản ghi đã bị xóa chủ động theo tombstones
       const cleanIn = mergeInboundReceiptsAdditive(
@@ -3555,33 +3582,73 @@ export const StorageService = {
 
   applyRemoteInboundReceipts(
     receipts: InboundReceipt[],
-    options?: { authoritativeCodes?: Set<string> }
+    options?: {
+      authoritativeCodes?: Set<string>;
+      protectedCodes?: Set<string>;
+      pruneMissingAuthoritative?: boolean;
+      skipLocalRepair?: boolean;
+    }
   ): boolean {
-    if (!Array.isArray(receipts) || receipts.length === 0) return false;
+    const hasIncoming = Array.isArray(receipts) && receipts.length > 0;
+    const canPrune = Boolean(options?.pruneMissingAuthoritative && options?.authoritativeCodes);
+    if (!hasIncoming && !canPrune) return false;
+
     const tombstones = this.getTombstones();
+    let mergeAuthCodes: Set<string> | undefined;
+    if (options?.authoritativeCodes) {
+      mergeAuthCodes = new Set(options.authoritativeCodes);
+      if (options.protectedCodes) {
+        options.protectedCodes.forEach((c) => mergeAuthCodes!.delete(c));
+      }
+    }
+
     const merged = mergeInboundReceiptsAdditive(
       this.getInboundReceipts(),
-      receipts,
+      hasIncoming ? receipts : [],
       tombstones.inbound,
-      options
+      mergeAuthCodes ? { authoritativeCodes: mergeAuthCodes } : undefined
     );
-    const cleanedIn = cleanupLegacyInboundReceipts(merged.list);
-    const inChanged = merged.changed || cleanedIn.changed;
+
+    let nextInbounds = merged.list;
+    let prunedCount = 0;
+    if (canPrune && options?.authoritativeCodes) {
+      const pruned = pruneReceiptsNotInAuthoritativeSet(
+        nextInbounds,
+        (r) => r.receiptCode || r.id,
+        options.authoritativeCodes,
+        options.protectedCodes
+      );
+      nextInbounds = pruned.list;
+      prunedCount = pruned.prunedCount;
+    }
+
+    let cleanedInChanged = false;
+    let cleanedOutChanged = false;
+    if (!options?.skipLocalRepair) {
+      const cleanedIn = cleanupLegacyInboundReceipts(nextInbounds);
+      nextInbounds = cleanedIn.receipts;
+      cleanedInChanged = cleanedIn.changed;
+
+      // Sau khi có thêm phiếu nhập mới từ Cloud, chuẩn hóa lại phiếu xuất cũ nếu có batchCode chứa Package No.
+      const rawOutbounds = getItem<OutboundReceipt[]>(STORAGE_KEYS.OUTBOUND, []);
+      const cleanedOut = cleanupLegacyOutboundReceipts(
+        rawOutbounds,
+        nextInbounds,
+        getItem<MaterialItem[]>(STORAGE_KEYS.MATERIALS, [])
+      );
+      if (cleanedOut.changed) {
+        this.saveOutboundReceipts(cleanedOut.receipts);
+        cleanedOutChanged = true;
+      }
+    }
+
+    const inChanged = merged.changed || prunedCount > 0 || cleanedInChanged;
     if (inChanged) {
-      this.saveInboundReceipts(cleanedIn.receipts);
+      this.saveInboundReceipts(nextInbounds);
     }
-    // Sau khi có thêm phiếu nhập mới từ Cloud, chuẩn hóa lại phiếu xuất cũ nếu có batchCode chứa Package No.
-    const rawOutbounds = getItem<OutboundReceipt[]>(STORAGE_KEYS.OUTBOUND, []);
-    const cleanedOut = cleanupLegacyOutboundReceipts(
-      rawOutbounds,
-      cleanedIn.receipts,
-      getItem<MaterialItem[]>(STORAGE_KEYS.MATERIALS, [])
-    );
-    if (cleanedOut.changed) {
-      this.saveOutboundReceipts(cleanedOut.receipts);
-    }
+
     const matSync = this.syncMaterialsFromReceipts({ fromRemoteSync: true });
-    if (inChanged || cleanedOut.changed || matSync.changed) {
+    if (inChanged || cleanedOutChanged || matSync.changed) {
       inventoryVersion++;
       notifySubscribers();
       return true;
@@ -3591,46 +3658,63 @@ export const StorageService = {
 
   applyRemoteOutboundReceipts(
     receipts: OutboundReceipt[],
-    options?: { authoritativeCodes?: Set<string> }
+    options?: {
+      authoritativeCodes?: Set<string>;
+      protectedCodes?: Set<string>;
+      pruneMissingAuthoritative?: boolean;
+      skipLocalRepair?: boolean;
+    }
   ): boolean {
-    if (!Array.isArray(receipts) || receipts.length === 0) return false;
+    const hasIncoming = Array.isArray(receipts) && receipts.length > 0;
+    const canPrune = Boolean(options?.pruneMissingAuthoritative && options?.authoritativeCodes);
+    if (!hasIncoming && !canPrune) return false;
+
     const tombstones = this.getTombstones();
-    const merged = mergeOutboundReceiptsAdditive(
-      this.getOutboundReceipts(),
-      receipts,
-      tombstones.outbound,
-      options
-    );
-    const cleanedOut = cleanupLegacyOutboundReceipts(
-      merged.list,
-      getItem<InboundReceipt[]>(STORAGE_KEYS.INBOUND, []),
-      getItem<MaterialItem[]>(STORAGE_KEYS.MATERIALS, [])
-    );
-    const repairNow = Date.now();
-    const repairedOut = repairConfusedOutboundReceipts(
-      cleanedOut.receipts,
-      this.getWarehouses(),
-      { nowTs: repairNow }
-    );
-    if (repairedOut.changed && repairedOut.obsoleteTombstoneKeys.length > 0) {
-      let tombChanged = false;
-      for (let i = 0; i < repairedOut.obsoleteTombstoneKeys.length; i++) {
-        const key = repairedOut.obsoleteTombstoneKeys[i];
-        if (!key) continue;
-        const prevTs = Number(tombstones.outbound[key]) || 0;
-        if (repairNow > prevTs) {
-          tombstones.outbound[key] = repairNow;
-          tombChanged = true;
-        }
-      }
-      if (tombChanged) {
-        this.saveTombstones(tombstones);
+    let mergeAuthCodes: Set<string> | undefined;
+    if (options?.authoritativeCodes) {
+      mergeAuthCodes = new Set(options.authoritativeCodes);
+      if (options.protectedCodes) {
+        options.protectedCodes.forEach((c) => mergeAuthCodes!.delete(c));
       }
     }
-    const finalOutbounds = repairedOut.changed ? repairedOut.receipts : cleanedOut.receipts;
-    const outChanged = merged.changed || cleanedOut.changed || repairedOut.changed;
+
+    const merged = mergeOutboundReceiptsAdditive(
+      this.getOutboundReceipts(),
+      hasIncoming ? receipts : [],
+      tombstones.outbound,
+      mergeAuthCodes ? { authoritativeCodes: mergeAuthCodes } : undefined
+    );
+
+    let nextOutbounds = merged.list;
+    let prunedCount = 0;
+    if (canPrune && options?.authoritativeCodes) {
+      const pruned = pruneReceiptsNotInAuthoritativeSet(
+        nextOutbounds,
+        (r) => r.issueCode || r.id,
+        options.authoritativeCodes,
+        options.protectedCodes
+      );
+      nextOutbounds = pruned.list;
+      prunedCount = pruned.prunedCount;
+    }
+
+    let cleanedOutChanged = false;
+    if (!options?.skipLocalRepair) {
+      const cleanedOut = cleanupLegacyOutboundReceipts(
+        nextOutbounds,
+        getItem<InboundReceipt[]>(STORAGE_KEYS.INBOUND, []),
+        getItem<MaterialItem[]>(STORAGE_KEYS.MATERIALS, [])
+      );
+      nextOutbounds = cleanedOut.receipts;
+      cleanedOutChanged = cleanedOut.changed;
+    }
+
+    // Do NOT run repairConfusedOutboundReceipts with Date.now() tombstones during remote pull:
+    // that creates non-deterministic local-only tombstones and divergent voucher codes across devices.
+    // Repairs must be triggered explicitly by Admin via cleanupLegacyBatchFromPackage so they sync to all users.
+    const outChanged = merged.changed || prunedCount > 0 || cleanedOutChanged;
     if (outChanged) {
-      this.saveOutboundReceipts(finalOutbounds);
+      this.saveOutboundReceipts(nextOutbounds);
     }
     const matSync = this.syncMaterialsFromReceipts({ fromRemoteSync: true });
     if (outChanged || matSync.changed) {

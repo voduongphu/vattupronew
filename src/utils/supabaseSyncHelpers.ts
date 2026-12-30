@@ -529,3 +529,185 @@ export function estimateCompactPayloadBytes(
   return avgItemBytes * items.length;
 }
 
+export interface MetaDigestPartMap {
+  u: string;
+  w: string;
+  t: string;
+  o: string;
+  in: string;
+  out: string;
+}
+
+export interface PushedDomainsMap {
+  users: boolean;
+  warehouses: boolean;
+  tombstones: boolean;
+  osd: boolean;
+  inbound: boolean;
+  outbound: boolean;
+  materials?: boolean;
+}
+
+function normalizeCodeToken(raw?: string | null): string {
+  return String(raw || '').normalize('NFC').trim().replace(/\s+/g, ' ').toUpperCase();
+}
+
+export function computeProtectedLocalCodes(
+  dirtyFlag: boolean,
+  dirtyCodes?: readonly string[]
+): { allowPrune: boolean; protectedCodes: Set<string> } {
+  if (!dirtyFlag) {
+    return { allowPrune: true, protectedCodes: new Set<string>() };
+  }
+  const cleanCodes = Array.isArray(dirtyCodes)
+    ? dirtyCodes.map((c) => normalizeCodeToken(c)).filter(Boolean)
+    : [];
+  if (cleanCodes.length === 0) {
+    // Legacy/full-push dirty flag without tracked receipt codes: avoid dropping local receipts
+    return { allowPrune: false, protectedCodes: new Set<string>() };
+  }
+  return { allowPrune: true, protectedCodes: new Set<string>(cleanCodes) };
+}
+
+export function pruneReceiptsNotInAuthoritativeSet<T>(
+  list: readonly T[],
+  getCode: (item: T) => string | undefined | null,
+  authoritativeCodes: ReadonlySet<string>,
+  protectedCodes?: ReadonlySet<string>
+): { list: T[]; prunedCount: number } {
+  if (!Array.isArray(list) || list.length === 0) {
+    return { list: [], prunedCount: 0 };
+  }
+  const next: T[] = [];
+  let prunedCount = 0;
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    const code = normalizeCodeToken(getCode(item));
+    if (
+      !code ||
+      authoritativeCodes.has(code) ||
+      (protectedCodes && protectedCodes.has(code))
+    ) {
+      next.push(item);
+    } else {
+      prunedCount += 1;
+    }
+  }
+  return { list: prunedCount > 0 ? next : [...list], prunedCount };
+}
+
+export function mergeReceiptIndexEntriesPreservingCloud<
+  T extends { code: string; id?: string; appUpdatedAt: number }
+>(
+  existingIndex: readonly T[],
+  localEntries: readonly T[],
+  tombstoneBucket?: Record<string, number>
+): T[] {
+  const byCode = new Map<string, T>();
+  for (let i = 0; i < localEntries.length; i++) {
+    const entry = localEntries[i];
+    const code = normalizeCodeToken(entry?.code);
+    if (!code) continue;
+    byCode.set(code, entry);
+  }
+
+  for (let i = 0; i < existingIndex.length; i++) {
+    const entry = existingIndex[i];
+    const code = normalizeCodeToken(entry?.code);
+    if (!code || byCode.has(code)) continue;
+
+    if (tombstoneBucket) {
+      const recTs = Number(entry.appUpdatedAt) || 0;
+      const keys = [code, entry.code, entry.id || ''];
+      let isDeleted = false;
+      for (let k = 0; k < keys.length; k++) {
+        const key = keys[k];
+        if (!key) continue;
+        const delTs = Number(tombstoneBucket[key]);
+        if (Number.isFinite(delTs) && delTs > 0 && delTs >= recTs) {
+          isDeleted = true;
+          break;
+        }
+      }
+      if (isDeleted) continue;
+    }
+
+    byCode.set(code, entry);
+  }
+
+  return Array.from(byCode.values());
+}
+
+export function shouldCommitWorkspaceManifest(params: {
+  pushedChanges: boolean;
+  pushedDomains: PushedDomainsMap;
+}): boolean {
+  if (params.pushedChanges) return true;
+  const d = params.pushedDomains;
+  return Boolean(
+    d.users ||
+      d.warehouses ||
+      d.tombstones ||
+      d.osd ||
+      d.inbound ||
+      d.outbound ||
+      d.materials
+  );
+}
+
+export function buildCommittedMetaDigestParts(params: {
+  remoteV2: MetaDigestPartMap | null;
+  nextDigests: MetaDigestPartMap;
+  pushedDomains: PushedDomainsMap;
+}): MetaDigestPartMap {
+  const { remoteV2, nextDigests, pushedDomains } = params;
+  if (!remoteV2) {
+    return { ...nextDigests };
+  }
+  return {
+    u: pushedDomains.users ? nextDigests.u : remoteV2.u,
+    w: pushedDomains.warehouses ? nextDigests.w : remoteV2.w,
+    t: pushedDomains.tombstones ? nextDigests.t : remoteV2.t,
+    o: pushedDomains.osd ? nextDigests.o : remoteV2.o,
+    in: pushedDomains.inbound ? nextDigests.in : remoteV2.in,
+    out: pushedDomains.outbound ? nextDigests.out : remoteV2.out
+  };
+}
+
+export function areTombstoneMapsEqual(
+  a?: Partial<Record<'inbound' | 'outbound' | 'materials' | 'warehouses' | 'users' | 'osd', Record<string, number>>> | null,
+  b?: Partial<Record<'inbound' | 'outbound' | 'materials' | 'warehouses' | 'users' | 'osd', Record<string, number>>> | null
+): boolean {
+  const buckets: Array<'inbound' | 'outbound' | 'materials' | 'warehouses' | 'users' | 'osd'> = [
+    'inbound',
+    'outbound',
+    'materials',
+    'warehouses',
+    'users',
+    'osd'
+  ];
+  for (let i = 0; i < buckets.length; i++) {
+    const bucket = buckets[i];
+    const mapA = a?.[bucket] || {};
+    const mapB = b?.[bucket] || {};
+    const keysA = Object.keys(mapA);
+    const keysB = Object.keys(mapB);
+    let countA = 0;
+    for (let j = 0; j < keysA.length; j++) {
+      const k = keysA[j];
+      const va = Number(mapA[k]) || 0;
+      if (va <= 0) continue;
+      countA += 1;
+      const vb = Number(mapB[k]) || 0;
+      if (va !== vb) return false;
+    }
+    let countB = 0;
+    for (let j = 0; j < keysB.length; j++) {
+      const vb = Number(mapB[keysB[j]]) || 0;
+      if (vb > 0) countB += 1;
+    }
+    if (countA !== countB) return false;
+  }
+  return true;
+}
+

@@ -18,7 +18,13 @@ import {
   createFetchWithTimeout,
   isRetryableSupabaseError,
   buildReceiptDocIdBatches,
-  estimateCompactPayloadBytes
+  estimateCompactPayloadBytes,
+  computeProtectedLocalCodes,
+  pruneReceiptsNotInAuthoritativeSet,
+  mergeReceiptIndexEntriesPreservingCloud,
+  shouldCommitWorkspaceManifest,
+  buildCommittedMetaDigestParts,
+  areTombstoneMapsEqual
 } from './supabaseSyncHelpers';
 
 test('normalizeSupabaseConfig validates real URLs and rejects empty or placeholder values', () => {
@@ -330,3 +336,106 @@ test('estimateCompactPayloadBytes returns 0 for empty lists and scales linearly 
   assert.equal(est % 100, 0);
 });
 
+test('computeProtectedLocalCodes safely differentiates clean pull, partial dirty edits, and full-push dirty flag', () => {
+  const clean = computeProtectedLocalCodes(false, ['PNK-1']);
+  assert.equal(clean.allowPrune, true);
+  assert.equal(clean.protectedCodes.size, 0);
+
+  const partial = computeProtectedLocalCodes(true, [' pnk-001 ', 'PNK-002']);
+  assert.equal(partial.allowPrune, true);
+  assert.deepEqual(Array.from(partial.protectedCodes), ['PNK-001', 'PNK-002']);
+
+  const fullDirty = computeProtectedLocalCodes(true, []);
+  assert.equal(fullDirty.allowPrune, false);
+  assert.equal(fullDirty.protectedCodes.size, 0);
+});
+
+test('pruneReceiptsNotInAuthoritativeSet removes stale receipts while preserving unsynced protected codes', () => {
+  const local = [
+    { code: 'PNK-1' },
+    { code: 'PNK-2' },
+    { code: 'PNK-STALE' },
+    { code: 'PNK-LOCAL-NEW' }
+  ];
+  const auth = new Set(['PNK-1', 'PNK-2']);
+  const protectedCodes = new Set(['PNK-LOCAL-NEW']);
+  const res = pruneReceiptsNotInAuthoritativeSet(local, (r) => r.code, auth, protectedCodes);
+  assert.equal(res.prunedCount, 1);
+  assert.deepEqual(
+    res.list.map((x) => x.code),
+    ['PNK-1', 'PNK-2', 'PNK-LOCAL-NEW']
+  );
+});
+
+test('mergeReceiptIndexEntriesPreservingCloud keeps cloud entries absent locally unless explicitly tombstoned', () => {
+  const existing = [
+    { code: 'PX-1', id: 'id-1', appUpdatedAt: 100, digest: 'd1' },
+    { code: 'PX-2', id: 'id-2', appUpdatedAt: 100, digest: 'd2' },
+    { code: 'PX-DEL', id: 'id-del', appUpdatedAt: 100, digest: 'd3' }
+  ];
+  const local = [
+    { code: 'PX-1', id: 'id-1', appUpdatedAt: 200, digest: 'd1-new' },
+    { code: 'PX-3', id: 'id-3', appUpdatedAt: 200, digest: 'd4' }
+  ];
+  const tombstones = { 'PX-DEL': 150 };
+  const merged = mergeReceiptIndexEntriesPreservingCloud(existing, local, tombstones);
+  const byCode = new Map(merged.map((e) => [e.code, e.digest]));
+  assert.equal(byCode.size, 3);
+  assert.equal(byCode.get('PX-1'), 'd1-new');
+  assert.equal(byCode.get('PX-2'), 'd2');
+  assert.equal(byCode.get('PX-3'), 'd4');
+  assert.equal(byCode.has('PX-DEL'), false);
+});
+
+test('shouldCommitWorkspaceManifest and buildCommittedMetaDigestParts prevent pull-only clients from clobbering cloud digests', () => {
+  const emptyPushed = {
+    users: false,
+    warehouses: false,
+    tombstones: false,
+    osd: false,
+    inbound: false,
+    outbound: false,
+    materials: false
+  };
+  assert.equal(shouldCommitWorkspaceManifest({ pushedChanges: false, pushedDomains: emptyPushed }), false);
+  assert.equal(
+    shouldCommitWorkspaceManifest({
+      pushedChanges: true,
+      pushedDomains: { ...emptyPushed, inbound: true }
+    }),
+    true
+  );
+
+  const remoteV2 = { u: 'ru', w: 'rw', t: 'rt', o: 'ro', in: 'rin', out: 'rout' };
+  const nextDigests = { u: 'lu', w: 'lw', t: 'lt', o: 'lo', in: 'lin', out: 'lout' };
+  const committed = buildCommittedMetaDigestParts({
+    remoteV2,
+    nextDigests,
+    pushedDomains: { ...emptyPushed, inbound: true }
+  });
+  assert.deepEqual(committed, {
+    u: 'ru',
+    w: 'rw',
+    t: 'rt',
+    o: 'ro',
+    in: 'lin',
+    out: 'rout'
+  });
+});
+
+test('areTombstoneMapsEqual compares active entries strictly regardless of key order or zero values', () => {
+  assert.equal(
+    areTombstoneMapsEqual(
+      { outbound: { 'PX-1': 100, 'PX-2': 0 } },
+      { outbound: { 'PX-1': 100 } }
+    ),
+    true
+  );
+  assert.equal(
+    areTombstoneMapsEqual(
+      { outbound: { 'PX-1': 100, 'GHOST': 999 } },
+      { outbound: { 'PX-1': 100 } }
+    ),
+    false
+  );
+});
