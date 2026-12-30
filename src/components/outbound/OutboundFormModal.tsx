@@ -2568,7 +2568,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
           onSave={triggerFormSubmit}
         />
         <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-[96vw] 2xl:max-w-[1760px] h-[94dvh] flex flex-col overflow-hidden">
-          <div className="flex items-center justify-between p-4 sm:p-5 border-b border-slate-100 bg-slate-50 gap-2">
+          <div className="shrink-0 flex items-center justify-between p-4 sm:p-5 border-b border-slate-100 bg-slate-50 gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <div
                 className={`p-2 rounded-xl shrink-0 ${
@@ -3200,17 +3200,6 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                       </tbody>
                     </table>
                   </div>
-
-                  {totalFormItemPages > 1 && (
-                    <PaginationBar
-                      currentPage={safeFormItemPage}
-                      totalItems={totalFilteredFormItems}
-                      pageSize={FORM_ITEM_PAGE_SIZE}
-                      onPageChange={setFormItemPage}
-                      itemLabel="dòng vật tư"
-                      sticky
-                    />
-                  )}
                 </div>
 
                 {formItems.length > 0 && (
@@ -3241,6 +3230,17 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
               </div>
 
             </div>
+
+            {totalFormItemPages > 1 && (
+              <PaginationBar
+                currentPage={safeFormItemPage}
+                totalItems={totalFilteredFormItems}
+                pageSize={FORM_ITEM_PAGE_SIZE}
+                onPageChange={setFormItemPage}
+                itemLabel="dòng vật tư"
+                className="shrink-0 bg-white border-t border-slate-200 shadow-[0_-4px_12px_-4px_rgba(15,23,42,0.06)]"
+              />
+            )}
 
             <div className="px-4 sm:px-6 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-end gap-2 shrink-0">
               <button

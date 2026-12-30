@@ -3396,17 +3396,6 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                       </tbody>
                     </table>
                   </div>
-
-                  {totalFormItemPages > 1 && (
-                    <PaginationBar
-                      currentPage={safeFormItemPage}
-                      totalItems={totalFilteredFormItems}
-                      pageSize={FORM_ITEM_PAGE_SIZE}
-                      onPageChange={setFormItemPage}
-                      itemLabel="dòng vật tư"
-                      sticky
-                    />
-                  )}
                 </div>
 
                 {formItems.length > 0 && (
@@ -3445,6 +3434,17 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
               </div>
 
             </div>
+
+            {totalFormItemPages > 1 && (
+              <PaginationBar
+                currentPage={safeFormItemPage}
+                totalItems={totalFilteredFormItems}
+                pageSize={FORM_ITEM_PAGE_SIZE}
+                onPageChange={setFormItemPage}
+                itemLabel="dòng vật tư"
+                className="shrink-0 bg-white border-t border-slate-200 shadow-[0_-4px_12px_-4px_rgba(15,23,42,0.06)]"
+              />
+            )}
 
             <div className="px-4 sm:px-6 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-end gap-2 shrink-0">
               <button
