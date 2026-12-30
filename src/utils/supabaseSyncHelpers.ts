@@ -711,3 +711,94 @@ export function areTombstoneMapsEqual(
   return true;
 }
 
+export function clearTombstoneKeys(
+  bucket: Record<string, number> | undefined,
+  keys: readonly (string | undefined | null)[]
+): boolean {
+  if (!bucket || !Array.isArray(keys) || keys.length === 0) return false;
+  let removed = false;
+  for (let i = 0; i < keys.length; i++) {
+    const raw = keys[i];
+    if (!raw) continue;
+    const key = String(raw);
+    if (key in bucket) {
+      delete bucket[key];
+      removed = true;
+    }
+  }
+  return removed;
+}
+
+export function mergeUsersAuthoritativePreservingEmails<
+  T extends {
+    id: string;
+    username: string;
+    email?: string;
+    emailDigest?: string;
+    role: string;
+    isActive: boolean;
+    updatedAt?: number;
+  }
+>(
+  localUsers: readonly T[],
+  cloudUsers: readonly T[],
+  isRootAdmin: (u: T) => boolean
+): { list: T[]; changed: boolean } {
+  if (!Array.isArray(cloudUsers) || cloudUsers.length === 0) {
+    return { list: [...localUsers], changed: false };
+  }
+
+  const localEmailById = new Map<string, string>();
+  const localEmailByDigest = new Map<string, string>();
+  let localRootAdmin: T | undefined;
+  for (let i = 0; i < localUsers.length; i++) {
+    const u = localUsers[i];
+    if (!u) continue;
+    if (isRootAdmin(u)) localRootAdmin = u;
+    if (u.email) {
+      if (u.id) localEmailById.set(u.id, u.email);
+      if (u.emailDigest) localEmailByDigest.set(u.emailDigest, u.email);
+    }
+  }
+
+  const next: T[] = [];
+  let hasRootAdmin = false;
+  for (let i = 0; i < cloudUsers.length; i++) {
+    const cu = cloudUsers[i];
+    if (!cu || (!cu.username && !cu.email && !cu.emailDigest)) continue;
+    const restoredEmail =
+      cu.email ||
+      (cu.emailDigest ? localEmailByDigest.get(cu.emailDigest) : undefined) ||
+      (cu.id ? localEmailById.get(cu.id) : undefined);
+    const root = isRootAdmin(cu);
+    if (root) {
+      hasRootAdmin = true;
+      next.push({
+        ...cu,
+        email: restoredEmail || localRootAdmin?.email || cu.email,
+        role: 'admin',
+        isActive: true
+      });
+    } else {
+      next.push(restoredEmail && !cu.email ? { ...cu, email: restoredEmail } : cu);
+    }
+  }
+
+  if (!hasRootAdmin && localRootAdmin) {
+    next.unshift(localRootAdmin);
+  }
+
+  let changed = next.length !== localUsers.length;
+  if (!changed) {
+    for (let i = 0; i < next.length; i++) {
+      const a = next[i];
+      const b = localUsers[i];
+      if (!b || JSON.stringify(a) !== JSON.stringify(b)) {
+        changed = true;
+        break;
+      }
+    }
+  }
+
+  return { list: next, changed };
+}

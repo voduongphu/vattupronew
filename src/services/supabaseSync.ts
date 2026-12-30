@@ -87,6 +87,7 @@ import {
   computeOutboundDomainDigest,
   encodeMetaDigestV2,
   parseMetaDigestV2,
+  extractCountFromDigestPart,
   computeDomainSyncPlan,
   createEmptyPendingOutbox,
   sanitizePendingOutbox,
@@ -882,6 +883,12 @@ async function pullMetaFromCloud(
     pullTombstones: boolean;
     pullOsd: boolean;
     replaceTombstones?: boolean;
+    replaceUsers?: boolean;
+    replaceWarehouses?: boolean;
+    osdPruneOptions?: {
+      pruneMissingAuthoritative?: boolean;
+      expectedRemoteCount?: number;
+    };
   }
 ): Promise<boolean> {
   let pulled = false;
@@ -923,7 +930,11 @@ async function pullMetaFromCloud(
       users: remoteUsers,
       warehouses: remoteWarehouses,
       tombstones: remoteTombstones,
-      replaceTombstones: Boolean(flags.replaceTombstones && remoteTombstones)
+      replaceTombstones: Boolean(flags.replaceTombstones && remoteTombstones),
+      replaceUsers: Boolean(flags.replaceUsers && remoteUsers && remoteUsers.length > 0),
+      replaceWarehouses: Boolean(
+        flags.replaceWarehouses && remoteWarehouses && remoteWarehouses.length > 0
+      )
     });
     if (metaChanged) {
       pulled = true;
@@ -933,7 +944,18 @@ async function pullMetaFromCloud(
   if (flags.pullOsd) {
     const remoteOsd = await fetchDomainChunks<OsdReceipt>('osd');
     if (remoteOsd.length > 0 || StorageService.getOsdReceipts().length > 0) {
-      const osdChanged = StorageService.applyRemoteOsdReceipts(remoteOsd);
+      const canPruneOsd = Boolean(
+        flags.osdPruneOptions?.pruneMissingAuthoritative &&
+          (remoteOsd.length > 0 || flags.osdPruneOptions?.expectedRemoteCount === 0)
+      );
+      const osdOptions = canPruneOsd
+        ? {
+            pruneMissingAuthoritative: true,
+            authoritativeIds: new Set(remoteOsd.map((r) => r.id).filter(Boolean)),
+            authoritativeCodes: new Set(remoteOsd.map((r) => normKey(r.osdCode)).filter(Boolean))
+          }
+        : undefined;
+      const osdChanged = StorageService.applyRemoteOsdReceipts(remoteOsd, undefined, osdOptions);
       if (osdChanged) {
         pulled = true;
         externalOnRemoteOsdChange?.(StorageService.getOsdReceipts());
@@ -1538,18 +1560,29 @@ async function pullMgmerOverridesInternal(): Promise<boolean> {
   const user = getCurrentSupabaseUser();
   if (!user) return false;
 
-  const { data, error } = await supabase
-    .from('vtp_mgmer_overrides')
-    .select('pyc_key, payload')
-    .eq('workspace_id', WORKSPACE_ID);
-
-  if (error || !data) return false;
+  const pageSize = 1000;
+  let offset = 0;
   const incoming: Record<string, MgmerOverride> = {};
-  for (const row of data as Array<{ pyc_key?: string; payload?: MgmerOverride }>) {
-    if (row.pyc_key && row.payload) {
-      incoming[normalizePycGroupKey(row.pyc_key)] = row.payload;
+
+  while (true) {
+    const { data, error } = await supabase
+      .from('vtp_mgmer_overrides')
+      .select('pyc_key, payload')
+      .eq('workspace_id', WORKSPACE_ID)
+      .order('pyc_key', { ascending: true })
+      .range(offset, offset + pageSize - 1);
+
+    if (error || !data) return false;
+    const rows = data as Array<{ pyc_key?: string; payload?: MgmerOverride }>;
+    for (const row of rows) {
+      if (row.pyc_key && row.payload) {
+        incoming[normalizePycGroupKey(row.pyc_key)] = row.payload;
+      }
     }
+    if (rows.length < pageSize) break;
+    offset += pageSize;
   }
+
   return StorageService.applyRemoteMgmerOverrides(incoming);
 }
 
@@ -2346,7 +2379,30 @@ export const SupabaseSyncService = {
           lastSyncedOsdDigest
         });
 
-        if (!plan.anyWorkNeeded) {
+        const forceRefresh = Boolean(options?.forceManifestRefresh);
+        const remoteV2Early = parseMetaDigestV2(wsManifest.meta_digest);
+        const effectivePullUsers =
+          plan.pullUsers || (forceRefresh && (Number(wsManifest.account_chunk_count) || 0) > 0);
+        const effectivePullWarehouses =
+          plan.pullWarehouses ||
+          (forceRefresh && (Number(wsManifest.warehouse_chunk_count) || 0) > 0);
+        const effectivePullTombstones =
+          plan.pullTombstones ||
+          (forceRefresh && (Number(wsManifest.tombstone_chunk_count) || 0) > 0);
+        const effectivePullOsd = plan.pullOsd || forceRefresh;
+        const effectivePullInbound =
+          plan.pullInbound ||
+          (forceRefresh && (Number(wsManifest.inbound_index_chunk_count) || 0) > 0);
+        const effectivePullOutbound =
+          plan.pullOutbound ||
+          (forceRefresh && (Number(wsManifest.outbound_index_chunk_count) || 0) > 0);
+        const effectivePullMaterials =
+          plan.pullMaterials ||
+          (forceRefresh && (Number(wsManifest.materials_chunk_count) || 0) > 0);
+        const effectivePullMgmer =
+          forceRefresh || isManual || plan.pullInbound || plan.pullOutbound;
+
+        if (!plan.anyWorkNeeded && !forceRefresh) {
           if (!checkpointMatchesServer) {
             writeCheckpoint(user.uid, {
               serverRevision: Number(wsManifest.server_revision) || 0,
@@ -2363,30 +2419,39 @@ export const SupabaseSyncService = {
         options?.onWorkDetected?.();
 
         // 1. PULL remote changes (tombstones/users/warehouses first so deletes apply cleanly, then heavy domains in bounded parallel)
-        const needBaseMeta = plan.pullUsers || plan.pullWarehouses || plan.pullTombstones;
+        const needBaseMeta =
+          effectivePullUsers || effectivePullWarehouses || effectivePullTombstones;
         if (needBaseMeta) {
           const metaPulled = await pullMetaFromCloud(user, {
-            pullUsers: plan.pullUsers,
-            pullWarehouses: plan.pullWarehouses,
-            pullTombstones: plan.pullTombstones,
+            pullUsers: effectivePullUsers,
+            pullWarehouses: effectivePullWarehouses,
+            pullTombstones: effectivePullTombstones,
             pullOsd: false,
-            replaceTombstones: plan.pullTombstones && !outboxAtStart.tombstones
+            replaceTombstones: effectivePullTombstones && !outboxAtStart.tombstones,
+            replaceUsers: effectivePullUsers && !outboxAtStart.users,
+            replaceWarehouses: effectivePullWarehouses && !outboxAtStart.warehouses
           });
           if (metaPulled) pulledChanges = true;
         }
 
         const pullTasks: Array<() => Promise<boolean>> = [];
-        if (plan.pullOsd) {
+        if (effectivePullOsd) {
           pullTasks.push(() =>
             pullMetaFromCloud(user, {
               pullUsers: false,
               pullWarehouses: false,
               pullTombstones: false,
-              pullOsd: true
+              pullOsd: true,
+              osdPruneOptions: {
+                pruneMissingAuthoritative: !outboxAtStart.osd,
+                expectedRemoteCount: remoteV2Early
+                  ? extractCountFromDigestPart(remoteV2Early.o)
+                  : -1
+              }
             })
           );
         }
-        if (plan.pullInbound) {
+        if (effectivePullInbound) {
           pullTasks.push(() =>
             pullReceiptsDomain('inbound', {
               dirtyFlag: outboxAtStart.inbound,
@@ -2394,7 +2459,7 @@ export const SupabaseSyncService = {
             })
           );
         }
-        if (plan.pullOutbound) {
+        if (effectivePullOutbound) {
           pullTasks.push(() =>
             pullReceiptsDomain('outbound', {
               dirtyFlag: outboxAtStart.outbound,
@@ -2402,17 +2467,34 @@ export const SupabaseSyncService = {
             })
           );
         }
-        if (plan.pullMaterials) {
+        if (effectivePullMaterials) {
           pullTasks.push(async () => {
             const remoteMats = await fetchDomainChunks<MaterialItem>('materials');
             if (remoteMats.length > 0) {
+              const authoritativeCodes = new Set<string>();
+              for (const m of remoteMats) {
+                const key = normKey(m.code || m.id);
+                if (key) authoritativeCodes.add(key);
+              }
+              const { allowPrune, protectedCodes } = computeProtectedLocalCodes(
+                Boolean(outboxAtStart.materials),
+                outboxAtStart.materialCodes
+              );
               return StorageService.applyRemoteMaterials(
                 remoteMats,
-                StorageService.getTombstones().materials
+                StorageService.getTombstones().materials,
+                {
+                  authoritativeCodes,
+                  protectedCodes,
+                  pruneMissingAuthoritative: allowPrune
+                }
               );
             }
             return false;
           });
+        }
+        if (effectivePullMgmer) {
+          pullTasks.push(() => pullMgmerOverridesInternal());
         }
 
         if (pullTasks.length > 0) {
@@ -2760,7 +2842,9 @@ export const SupabaseSyncService = {
           pullUsers: loginFlags.pullUsers,
           pullWarehouses: false,
           pullTombstones: loginFlags.pullTombstones,
-          pullOsd: false
+          pullOsd: false,
+          replaceTombstones: loginFlags.pullTombstones && !pendingOutbox.tombstones,
+          replaceUsers: loginFlags.pullUsers && !pendingOutbox.users
         });
       }
 
@@ -2944,18 +3028,40 @@ export const SupabaseSyncService = {
             pullUsers: loginFlags.pullUsers,
             pullWarehouses: false,
             pullTombstones: loginFlags.pullTombstones,
-            pullOsd: false
+            pullOsd: false,
+            replaceTombstones: loginFlags.pullTombstones && !pendingOutbox.tombstones,
+            replaceUsers: loginFlags.pullUsers && !pendingOutbox.users
           }),
           timeoutMs,
           'Quá thời gian tải danh sách tài khoản từ Supabase Cloud.'
         );
       }
 
-      const resolved = resolveGoogleUserRecord(StorageService.getUsers(), {
+      let resolved = resolveGoogleUserRecord(StorageService.getUsers(), {
         email: fbUser.email,
         displayName: fbUser.displayName,
         uid: fbUser.uid
       });
+
+      if (!resolved.allowed && (!loginFlags.pullUsers || !loginFlags.pullTombstones)) {
+        await withAsyncTimeout(
+          pullMetaFromCloud(fbUser, {
+            pullUsers: true,
+            pullWarehouses: false,
+            pullTombstones: true,
+            pullOsd: false,
+            replaceTombstones: !pendingOutbox.tombstones,
+            replaceUsers: !pendingOutbox.users
+          }),
+          timeoutMs,
+          'Quá thời gian xác minh lại danh sách tài khoản từ Supabase Cloud.'
+        );
+        resolved = resolveGoogleUserRecord(StorageService.getUsers(), {
+          email: fbUser.email,
+          displayName: fbUser.displayName,
+          uid: fbUser.uid
+        });
+      }
 
       if (!resolved.allowed) {
         const isLocked = resolved.user ? !resolved.user.isActive : false;
@@ -2970,7 +3076,9 @@ export const SupabaseSyncService = {
         };
       }
 
-      const matched = StorageService.upsertGoogleUser(resolved.user);
+      const matched = StorageService.upsertGoogleUser(resolved.user, {
+        clearTombstones: isCloudAdmin(fbUser)
+      });
       if (resolved.isNew || resolved.mutated) {
         this.markLocalMutation('meta', [matched.id], { users: true });
       }
@@ -3625,6 +3733,9 @@ export const SupabaseSyncService = {
     }
 
     try {
+      if (reconcileInFlight) {
+        await reconcileInFlight.catch(() => {});
+      }
       this.markLocalMutation('meta', undefined, { users: true, tombstones: true });
       const res = await this.reconcileWithCloudDetailed({ isManualTrigger: true, forceManifestRefresh: true });
       const count = StorageService.getUsers().length;
@@ -3667,6 +3778,9 @@ export const SupabaseSyncService = {
     }
 
     try {
+      if (reconcileInFlight) {
+        await reconcileInFlight.catch(() => {});
+      }
       unpauseForManualRetry();
       writePendingOutbox({
         users: true,

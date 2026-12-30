@@ -63,6 +63,8 @@ import {
 } from '../utils/loginHistory';
 import {
   areTombstoneMapsEqual,
+  clearTombstoneKeys,
+  mergeUsersAuthoritativePreservingEmails,
   pruneReceiptsNotInAuthoritativeSet
 } from '../utils/supabaseSyncHelpers';
 
@@ -2206,7 +2208,7 @@ export const StorageService = {
     const maxPrevTs = existingUsers.reduce((acc, u) => Math.max(acc, Number(u.updatedAt) || 0), 0);
     const now = Date.now();
     const monotonicTs = Math.max(now, maxPrevTs + 1);
-    const cleanEmail = (user.email || '').trim();
+    const cleanEmail = (user.email || '').trim().toLowerCase();
     const cleanPassword = (user.password || '').trim() || '123456';
     const newUser: User = {
       ...user,
@@ -2237,14 +2239,21 @@ export const StorageService = {
     if (prevTombTs >= (newUser.updatedAt || 0)) {
       newUser.updatedAt = prevTombTs + 1;
     }
+    const clearedTombstone = clearTombstoneKeys(tombstones.users, [uKey, newUser.id, emDigest]);
+    if (clearedTombstone) {
+      this.saveTombstones(tombstones);
+    }
     const merged = mergeUsersAdditive(existingUsers, [newUser], tombstones.users);
     this.saveUsers(merged.list);
     notifySubscribers();
-    emitLocalMutation('meta', [newUser.id], { users: true });
+    emitLocalMutation('meta', [newUser.id], { users: true, tombstones: clearedTombstone });
     return newUser;
   },
 
-  upsertGoogleUser(user: User): User {
+  upsertGoogleUser(
+    user: User,
+    options?: { clearTombstones?: boolean; emitMutation?: boolean }
+  ): User {
     const existingUsers = this.getUsers();
     const tombstones = this.getTombstones();
     const uKey = normUserKey(user.username);
@@ -2261,9 +2270,17 @@ export const StorageService = {
     );
     const cleanUser: User = {
       ...user,
+      email: (user.email || '').trim().toLowerCase(),
       emailDigest: emDigest || user.emailDigest,
       updatedAt: nextUpdatedAt
     };
+    const shouldClearTombstones = options?.clearTombstones !== false;
+    const clearedTombstone = shouldClearTombstones
+      ? clearTombstoneKeys(tombstones.users, [uKey, cleanUser.id, emDigest])
+      : false;
+    if (clearedTombstone) {
+      this.saveTombstones(tombstones);
+    }
     const merged = mergeUsersAdditive(existingUsers, [cleanUser], tombstones.users);
     this.saveUsers(merged.list);
     notifySubscribers();
@@ -2274,7 +2291,9 @@ export const StorageService = {
           u.id === cleanUser.id ||
           normUserKey(u.username) === uKey
       ) || cleanUser;
-    emitLocalMutation('meta', [matched.id], { users: true });
+    if (options?.emitMutation !== false) {
+      emitLocalMutation('meta', [matched.id], { users: true, tombstones: clearedTombstone });
+    }
     return matched;
   },
 
@@ -2311,12 +2330,28 @@ export const StorageService = {
           : prev.allowedWarehouseIds !== undefined
             ? normalizeAllowedWarehouseIds(prev.allowedWarehouseIds)
             : undefined;
+    const nextUsername = (updates.username !== undefined ? updates.username : prev.username)
+      .normalize('NFC')
+      .trim();
+    const nextIsActive = isAdminRoot ? true : updates.isActive !== undefined ? updates.isActive : prev.isActive;
+    let clearedTombstone = false;
+    if (updates.email !== undefined || updates.username !== undefined || updates.isActive === true) {
+      const tombstones = this.getTombstones();
+      clearedTombstone = clearTombstoneKeys(tombstones.users, [
+        normUserKey(nextUsername),
+        id,
+        nextEmailDigest
+      ]);
+      if (clearedTombstone) {
+        this.saveTombstones(tombstones);
+      }
+    }
     users[index] = {
       ...prev,
       ...updates,
       role: nextRole,
-      isActive: isAdminRoot ? true : updates.isActive !== undefined ? updates.isActive : prev.isActive,
-      username: (updates.username !== undefined ? updates.username : prev.username).normalize('NFC').trim(),
+      isActive: nextIsActive,
+      username: nextUsername,
       fullName: (updates.fullName !== undefined ? updates.fullName : prev.fullName).normalize('NFC').trim(),
       email: nextEmail,
       emailDigest: nextEmailDigest,
@@ -2327,7 +2362,7 @@ export const StorageService = {
     this.saveUsers(users);
     notifySubscribers();
     if (options?.emitMutation !== false) {
-      emitLocalMutation('meta', [users[index].id], { users: true });
+      emitLocalMutation('meta', [users[index].id], { users: true, tombstones: clearedTombstone });
     }
     return users[index];
   },
@@ -3373,6 +3408,8 @@ export const StorageService = {
     warehouses?: Warehouse[];
     tombstones?: Partial<TombstoneMap>;
     replaceTombstones?: boolean;
+    replaceUsers?: boolean;
+    replaceWarehouses?: boolean;
   }): boolean {
     let anyChanged = false;
     let tombstones = this.getTombstones();
@@ -3402,7 +3439,6 @@ export const StorageService = {
     }
 
     if (tombstonesChanged) {
-
       // Dọn dẹp các bản ghi đã bị xóa chủ động theo tombstones
       const cleanIn = mergeInboundReceiptsAdditive(
         getItem<InboundReceipt[]>(STORAGE_KEYS.INBOUND, []),
@@ -3431,6 +3467,16 @@ export const StorageService = {
         this.saveMaterials(cleanMat.list);
       }
 
+      const cleanOsd = mergeOsdReceiptsAdditive(
+        getItem<OsdReceipt[]>(STORAGE_KEYS.OSD, []),
+        [],
+        tombstones.osd,
+        getLocalActorId()
+      );
+      if (cleanOsd.changed) {
+        this.saveOsdReceipts(cleanOsd.list);
+      }
+
       const matSync = this.syncMaterialsFromReceipts({ fromRemoteSync: true });
       if (matSync.changed) {
         anyChanged = true;
@@ -3438,7 +3484,13 @@ export const StorageService = {
     }
 
     if (Array.isArray(payload.users) && payload.users.length > 0) {
-      const mergedU = mergeUsersAdditive(this.getUsers(), payload.users, tombstones.users);
+      const mergedU = payload.replaceUsers
+        ? mergeUsersAuthoritativePreservingEmails(
+            this.getUsers(),
+            payload.users,
+            isBootstrappedAdminUser
+          )
+        : mergeUsersAdditive(this.getUsers(), payload.users, tombstones.users);
       if (mergedU.changed) {
         this.saveUsers(mergedU.list);
         anyChanged = true;
@@ -3446,10 +3498,22 @@ export const StorageService = {
     }
 
     if (Array.isArray(payload.warehouses) && payload.warehouses.length > 0) {
-      const mergedW = mergeWarehousesAdditive(this.getWarehouses(), payload.warehouses, tombstones.warehouses);
-      if (mergedW.changed) {
-        this.saveWarehouses(mergedW.list);
-        anyChanged = true;
+      if (payload.replaceWarehouses) {
+        const localWhs = this.getWarehouses();
+        if (JSON.stringify(localWhs) !== JSON.stringify(payload.warehouses)) {
+          this.saveWarehouses(payload.warehouses);
+          anyChanged = true;
+        }
+      } else {
+        const mergedW = mergeWarehousesAdditive(
+          this.getWarehouses(),
+          payload.warehouses,
+          tombstones.warehouses
+        );
+        if (mergedW.changed) {
+          this.saveWarehouses(mergedW.list);
+          anyChanged = true;
+        }
       }
     }
 
@@ -3460,7 +3524,15 @@ export const StorageService = {
     return anyChanged;
   },
 
-  applyRemoteMaterials(items: MaterialItem[], remoteMatTombstones?: Record<string, number>): boolean {
+  applyRemoteMaterials(
+    items: MaterialItem[],
+    remoteMatTombstones?: Record<string, number>,
+    options?: {
+      authoritativeCodes?: Set<string>;
+      protectedCodes?: Set<string>;
+      pruneMissingAuthoritative?: boolean;
+    }
+  ): boolean {
     const tombstones = this.getTombstones();
     let changed = false;
 
@@ -3469,11 +3541,30 @@ export const StorageService = {
       changed = true;
     }
 
-    if (Array.isArray(items) && items.length > 0) {
-      const merged = mergeMaterialsAdditive(this.getMaterials(), items, tombstones.materials);
-      if (merged.changed) {
-        this.saveMaterials(merged.list);
-        changed = true;
+    if (Array.isArray(items) && (items.length > 0 || options?.pruneMissingAuthoritative)) {
+      const current = this.getMaterials();
+      let nextList = current;
+      if (items.length > 0) {
+        const merged = mergeMaterialsAdditive(current, items, tombstones.materials);
+        nextList = merged.list;
+        if (merged.changed) {
+          changed = true;
+        }
+      }
+      if (options?.pruneMissingAuthoritative && options?.authoritativeCodes) {
+        const pruned = pruneReceiptsNotInAuthoritativeSet(
+          nextList,
+          (m) => m.code || m.id,
+          options.authoritativeCodes,
+          options.protectedCodes
+        );
+        if (pruned.prunedCount > 0) {
+          nextList = pruned.list;
+          changed = true;
+        }
+      }
+      if (changed) {
+        this.saveMaterials(nextList);
       }
     }
 
@@ -4084,7 +4175,15 @@ export const StorageService = {
     return true;
   },
 
-  applyRemoteOsdReceipts(receipts: OsdReceipt[], actorId?: string): boolean {
+  applyRemoteOsdReceipts(
+    receipts: OsdReceipt[],
+    actorId?: string,
+    options?: {
+      authoritativeIds?: Set<string>;
+      authoritativeCodes?: Set<string>;
+      pruneMissingAuthoritative?: boolean;
+    }
+  ): boolean {
     if (!Array.isArray(receipts)) return false;
     const tombstones = this.getTombstones();
     const merged = mergeOsdReceiptsAdditive(
@@ -4093,8 +4192,25 @@ export const StorageService = {
       tombstones.osd,
       actorId || getLocalActorId()
     );
-    if (merged.changed) {
-      this.saveOsdReceipts(merged.list);
+    let nextList = merged.list;
+    let changed = merged.changed;
+    if (
+      options?.pruneMissingAuthoritative &&
+      (options.authoritativeIds || options.authoritativeCodes)
+    ) {
+      const filtered = nextList.filter((r) => {
+        const idMatch = r.id && options.authoritativeIds?.has(r.id);
+        const codeKey = normKey(r.osdCode);
+        const codeMatch = codeKey && options.authoritativeCodes?.has(codeKey);
+        return Boolean(idMatch || codeMatch);
+      });
+      if (filtered.length !== nextList.length) {
+        nextList = filtered;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.saveOsdReceipts(nextList);
       return true;
     }
     return false;

@@ -24,7 +24,9 @@ import {
   mergeReceiptIndexEntriesPreservingCloud,
   shouldCommitWorkspaceManifest,
   buildCommittedMetaDigestParts,
-  areTombstoneMapsEqual
+  areTombstoneMapsEqual,
+  clearTombstoneKeys,
+  mergeUsersAuthoritativePreservingEmails
 } from './supabaseSyncHelpers';
 
 test('normalizeSupabaseConfig validates real URLs and rejects empty or placeholder values', () => {
@@ -439,3 +441,53 @@ test('areTombstoneMapsEqual compares active entries strictly regardless of key o
     false
   );
 });
+
+test('clearTombstoneKeys removes matching deleted-user keys and returns false when none exist', () => {
+  const bucket: Record<string, number> = {
+    'user-old': 100,
+    'nguyen van a': 100,
+    'digest-a': 100,
+    'other-user': 200
+  };
+  assert.equal(clearTombstoneKeys(bucket, ['user-old', 'nguyen van a', 'digest-a', null]), true);
+  assert.deepEqual(bucket, { 'other-user': 200 });
+  assert.equal(clearTombstoneKeys(bucket, ['missing', undefined]), false);
+  assert.equal(clearTombstoneKeys(undefined, ['x']), false);
+});
+
+test('mergeUsersAuthoritativePreservingEmails replaces deleted users, restores emails by digest/id, and protects root admin', () => {
+  type TestUser = {
+    id: string;
+    username: string;
+    email?: string;
+    emailDigest?: string;
+    role: string;
+    isActive: boolean;
+    updatedAt?: number;
+  };
+  const isRoot = (u: TestUser) => u.id === 'admin-root';
+  const localUsers: TestUser[] = [
+    { id: 'admin-root', username: 'Admin', email: 'voduongphu@gmail.com', emailDigest: 'd-admin', role: 'admin', isActive: true, updatedAt: 10 },
+    { id: 'u-stale', username: 'Deleted User', email: 'del@example.com', emailDigest: 'd-del', role: 'user', isActive: true, updatedAt: 20 },
+    { id: 'u-readd', username: 'Staff A', email: 'staff@example.com', emailDigest: 'd-staff', role: 'user', isActive: false, updatedAt: 999 }
+  ];
+  const cloudUsers: TestUser[] = [
+    { id: 'admin-root', username: 'Admin', emailDigest: 'd-admin', role: 'user', isActive: false, updatedAt: 15 },
+    { id: 'u-readd-new', username: 'Staff A', emailDigest: 'd-staff', role: 'user', isActive: true, updatedAt: 500 }
+  ];
+
+  const merged = mergeUsersAuthoritativePreservingEmails(localUsers, cloudUsers, isRoot);
+  assert.equal(merged.changed, true);
+  assert.equal(merged.list.length, 2);
+  assert.equal(merged.list[0].role, 'admin');
+  assert.equal(merged.list[0].isActive, true);
+  assert.equal(merged.list[0].email, 'voduongphu@gmail.com');
+  assert.equal(merged.list[1].id, 'u-readd-new');
+  assert.equal(merged.list[1].isActive, true);
+  assert.equal(merged.list[1].email, 'staff@example.com');
+
+  const unchanged = mergeUsersAuthoritativePreservingEmails(localUsers, [], isRoot);
+  assert.equal(unchanged.changed, false);
+  assert.equal(unchanged.list.length, 3);
+});
+
