@@ -211,6 +211,7 @@ interface OutboundItemRowProps {
     field: OutboundPasteField
   ) => void;
   onRemove: (rowIdx: number) => void;
+  rowWarning?: { type: 'zero' | 'negative'; message: string };
 }
 
 const OutboundItemRow = React.memo<OutboundItemRowProps>(
@@ -228,7 +229,8 @@ const OutboundItemRow = React.memo<OutboundItemRowProps>(
     onPkgKeyDown,
     onTogglePkgDropdown,
     onPasteCell,
-    onRemove
+    onRemove,
+    rowWarning
   }) => {
     const pkgCountInfo = countAvailablePackagesForRow(
       stockPackageIndex,
@@ -389,8 +391,23 @@ const OutboundItemRow = React.memo<OutboundItemRowProps>(
               onUpdateField(realIdx, 'quantity', val === '' ? 0 : roundQty(val))
             }
             onPaste={(e) => onPasteCell(e, realIdx, 'quantity')}
-            className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-right font-bold outline-none text-xs tabular-nums"
+            className={`w-full px-2 py-1 bg-white border rounded text-right font-bold outline-none text-xs tabular-nums ${
+              rowWarning?.type === 'negative'
+                ? 'border-amber-400 bg-amber-50/60 text-rose-700'
+                : rowWarning?.type === 'zero'
+                  ? 'border-amber-400 bg-amber-50/60 text-amber-800'
+                  : 'border-slate-200'
+            }`}
           />
+          {rowWarning && (
+            <span
+              className={`block text-[10px] font-semibold mt-0.5 leading-tight ${
+                rowWarning.type === 'negative' ? 'text-rose-700' : 'text-amber-700'
+              }`}
+            >
+              {rowWarning.message}
+            </span>
+          )}
         </td>
         <td className="p-2 text-center">
           <SmoothInput
@@ -1323,10 +1340,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
   };
 
   const selectSingleStockItem = (st: InventoryStockRecord, closePicker = true) => {
-    if (st.currentQuantity <= 0 && st.currentWeightKg <= 0) {
-      onToast?.('Mặt hàng này hiện không còn tồn kho khả dụng!', 'error');
-      return;
-    }
+    const isOutOfStock = st.currentQuantity <= 0 && st.currentWeightKg <= 0;
 
     const prev = formItemsRef.current;
     const curWhId = selectedWarehouseIdRef.current;
@@ -1349,7 +1363,12 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       ? `${st.materialCode} - ${st.materialName}`
       : st.materialName || 'Vật tư';
 
-    if (existingIndex !== -1) {
+    if (isOutOfStock) {
+      onToast?.(
+        `Đã thêm "${itemLabel}" (cảnh báo: mặt hàng đang hết tồn / tồn âm ${st.currentQuantity.toLocaleString('vi-VN')}).`,
+        'success'
+      );
+    } else if (existingIndex !== -1) {
       onToast?.(`Đã thêm dòng xuất mới cho "${itemLabel}"!`, 'success');
     } else {
       onToast?.(`Đã thêm "${itemLabel}" vào phiếu xuất kho!`, 'success');
@@ -1372,11 +1391,6 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       const next = prev.filter((it) => getStockItemMatchKey(it) !== targetKey);
       setFormItems(next);
       syncDerivedForBatchItems(next);
-      return;
-    }
-
-    if (st.currentQuantity <= 0 && st.currentWeightKg <= 0) {
-      setFormError('Mặt hàng này hiện không còn tồn kho khả dụng!');
       return;
     }
 
@@ -2218,10 +2232,6 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
         setFormError(`Dòng số ${i + 1}: Số lượng và Khối lượng xuất không được là số âm.`);
         return;
       }
-      if (q <= 0 && w <= 0) {
-        setFormError(`Dòng số ${i + 1}: Vui lòng nhập Số lượng xuất (> 0) hoặc Khối lượng (> 0).`);
-        return;
-      }
     }
 
     const availableWhList = isAdmin ? warehouses : authorizedWarehouses;
@@ -2294,6 +2304,16 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     const editorName = currentUser?.fullName || 'Võ Dương Phú';
     const actorUserCode = getCurrentUserIdentifier(currentUser) || editorName;
 
+    const saveWarnParts: string[] = [];
+    if (outboundFormWarnings.negativeCount > 0) {
+      saveWarnParts.push(`${outboundFormWarnings.negativeCount} dòng xuất âm`);
+    }
+    if (outboundFormWarnings.zeroCount > 0) {
+      saveWarnParts.push(`${outboundFormWarnings.zeroCount} dòng SL = 0`);
+    }
+    const saveWarnNote =
+      saveWarnParts.length > 0 ? ` (Cảnh báo: ${saveWarnParts.join(', ')})` : '';
+
     if (editingReceipt) {
       const updatedReceipt: OutboundReceipt = {
         ...editingReceipt,
@@ -2328,7 +2348,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
         afterSaveReceipts.find(
           (r) => r.id === editingReceipt.id || normKey(r.issueCode) === targetCodeKey
         ) || updatedReceipt;
-      onToast?.(`Đã cập nhật phiếu xuất kho "${trimmedCode}" thành công!`, 'success');
+      onToast?.(`Đã cập nhật phiếu xuất kho "${trimmedCode}" thành công!${saveWarnNote}`, 'success');
       onSaved?.(refreshed, 'edit');
       onClose();
       return;
@@ -2360,12 +2380,105 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     isClosingAfterSaveRef.current = true;
     StorageService.addOutboundReceipt(newReceipt);
     clearDirtyBaselines();
-    onToast?.(`Đã lập phiếu xuất kho "${trimmedCode}" thành công!`, 'success');
+    onToast?.(`Đã lập phiếu xuất kho "${trimmedCode}" thành công!${saveWarnNote}`, 'success');
     onSaved?.(newReceipt, 'create');
     onClose();
   };
 
-  // Danh sách gợi ý tồn kho khả dụng cho Quick Combobox trên Form lập phiếu xuất (dừng sớm ở 10 kết quả)
+  // Cảnh báo thời gian thực cho các dòng xuất âm (tồn kho không đủ / chưa nhập) hoặc số lượng bằng 0
+  const outboundFormWarnings = useMemo(() => {
+    const byId = new Map<string, { type: 'zero' | 'negative'; message: string }>();
+    const samples: string[] = [];
+    let negativeCount = 0;
+    let zeroCount = 0;
+
+    if (!isOpen || formItems.length === 0) {
+      return { byId, negativeCount, zeroCount, totalCount: 0, samples };
+    }
+
+    const records =
+      stockRecords.length > 0
+        ? stockRecords
+        : StorageService.calculateInventoryRecords(
+            isAdmin ? undefined : { allowedWarehouseIds }
+          );
+
+    const remainingByCode = new Map<string, number>();
+    for (let i = 0; i < records.length; i++) {
+      const st = records[i];
+      if (selectedWarehouseId && st.warehouseId !== selectedWarehouseId) continue;
+      const codeKey = normKey(st.materialCode);
+      if (!codeKey || codeKey === 'N/A') continue;
+      remainingByCode.set(
+        codeKey,
+        roundQty((remainingByCode.get(codeKey) || 0) + (Number(st.currentQuantity) || 0))
+      );
+    }
+
+    for (let i = 0; i < formItems.length; i++) {
+      const it = formItems[i];
+      const q = roundQty(it.quantity);
+      const w = Number(it.weightKg) || 0;
+      const label = (it.materialCode || it.materialName || `Dòng ${i + 1}`).trim();
+
+      if (q === 0 && w === 0) {
+        zeroCount++;
+        byId.set(it.id, { type: 'zero', message: 'SL = 0' });
+        if (samples.length < 6) samples.push(`#${i + 1} ${label} (SL=0)`);
+        continue;
+      }
+
+      let codeKey = normKey(it.materialCode);
+      if (!codeKey || codeKey === 'N/A') {
+        const nameKey = normalizeMaterialNameLookupKey(it.materialName);
+        if (nameKey) {
+          const matchedFromStock = stockByNameMap.get(nameKey);
+          codeKey = normKey(matchedFromStock?.materialCode);
+        }
+      }
+
+      if (!codeKey || codeKey === 'N/A') {
+        if (q > 0) {
+          negativeCount++;
+          byId.set(it.id, {
+            type: 'negative',
+            message: `Xuất âm (0 → ${(-q).toLocaleString('vi-VN')})`
+          });
+          if (samples.length < 6) {
+            samples.push(`#${i + 1} ${label} (0 → ${(-q).toLocaleString('vi-VN')})`);
+          }
+        }
+        continue;
+      }
+
+      const before = remainingByCode.get(codeKey) ?? 0;
+      const after = roundQty(before - q);
+      remainingByCode.set(codeKey, after);
+
+      if (after < 0) {
+        negativeCount++;
+        byId.set(it.id, {
+          type: 'negative',
+          message: `Xuất âm (${before.toLocaleString('vi-VN')} → ${after.toLocaleString('vi-VN')})`
+        });
+        if (samples.length < 6) {
+          samples.push(
+            `#${i + 1} ${label} (${before.toLocaleString('vi-VN')} → ${after.toLocaleString('vi-VN')})`
+          );
+        }
+      }
+    }
+
+    return {
+      byId,
+      negativeCount,
+      zeroCount,
+      totalCount: negativeCount + zeroCount,
+      samples
+    };
+  }, [isOpen, formItems, stockRecords, selectedWarehouseId, isAdmin, allowedWarehouseIds, stockByNameMap]);
+
+  // Danh sách gợi ý tồn kho cho Quick Combobox (ưu tiên hàng còn tồn lên trước; khi tìm kiếm sẽ kèm cả hàng hết tồn/tồn âm)
   const quickStockSuggestions = useMemo(() => {
     if (!isOpen || !isQuickStockOpen) return [];
     const searchTerms = buildNormalizedSearchTerms(quickStockQuery);
@@ -2376,21 +2489,27 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
         : StorageService.calculateInventoryRecords(
             isAdmin ? undefined : { allowedWarehouseIds }
           );
-    const out: InventoryStockRecord[] = [];
+    const positive: InventoryStockRecord[] = [];
+    const nonPositive: InventoryStockRecord[] = [];
     for (let i = 0; i < records.length; i++) {
       const st = records[i];
       if (!isAdmin && !isWarehouseAuthorized(st.warehouseId, st.warehouseName, warehouses, currentUser)) {
         continue;
       }
       if (selectedWarehouseId && st.warehouseId !== selectedWarehouseId) continue;
-      if (st.currentQuantity <= 0 && st.currentWeightKg <= 0) continue;
+      const isOutOfStock = st.currentQuantity <= 0 && st.currentWeightKg <= 0;
+      if (isOutOfStock && !searchTerms) continue;
       const matched = !searchTerms || matchesInventoryStockSearch(st, searchTerms, chunkHitCache);
       if (matched) {
-        out.push(st);
-        if (out.length >= 10) break;
+        if (isOutOfStock) {
+          if (nonPositive.length < 10) nonPositive.push(st);
+        } else {
+          positive.push(st);
+          if (positive.length >= 10) break;
+        }
       }
     }
-    return out;
+    return positive.length >= 10 ? positive : positive.concat(nonPositive).slice(0, 10);
   }, [isOpen, isQuickStockOpen, quickStockQuery, stockRecords, selectedWarehouseId, isAdmin, allowedWarehouseIds, warehouses, currentUser]);
 
   const quickStockAddedKeySet = useMemo(() => {
@@ -2452,7 +2571,6 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
         const additions: OutboundItemDetail[] = [];
         for (let i = 0; i < pageItems.length; i++) {
           const st = pageItems[i];
-          if (st.currentQuantity <= 0 && st.currentWeightKg <= 0) continue;
           const k = getStockItemMatchKey(st);
           if (!existingKeys.has(k)) {
             existingKeys.add(k);
@@ -2482,7 +2600,6 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       const additions: OutboundItemDetail[] = [];
       for (let i = 0; i < filteredItems.length; i++) {
         const st = filteredItems[i];
-        if (st.currentQuantity <= 0 && st.currentWeightKg <= 0) continue;
         const k = getStockItemMatchKey(st);
         if (!existingKeys.has(k)) {
           existingKeys.add(k);
@@ -2607,6 +2724,38 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                 <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-700 text-xs flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0" />
                   <span>{formError}</span>
+                </div>
+              )}
+
+              {outboundFormWarnings.totalCount > 0 && (
+                <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-amber-950 text-xs flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                  <div className="space-y-1 min-w-0">
+                    <div className="font-bold">
+                      Cảnh báo xuất kho:{' '}
+                      {outboundFormWarnings.negativeCount > 0
+                        ? `${outboundFormWarnings.negativeCount.toLocaleString('vi-VN')} dòng xuất âm / tồn không đủ`
+                        : ''}
+                      {outboundFormWarnings.negativeCount > 0 && outboundFormWarnings.zeroCount > 0
+                        ? ' • '
+                        : ''}
+                      {outboundFormWarnings.zeroCount > 0
+                        ? `${outboundFormWarnings.zeroCount.toLocaleString('vi-VN')} dòng số lượng bằng 0`
+                        : ''}{' '}
+                      (vẫn cho phép lưu phiếu)
+                    </div>
+                    <div className="text-[11px] text-amber-900">
+                      Các mục này có thể kiểm tra và nhập trả kho sau trong mục <strong>Kiểm tra toàn vẹn NXT</strong>.
+                      {outboundFormWarnings.samples.length > 0 && (
+                        <span className="block mt-0.5 font-mono text-[10px] text-amber-800 break-words">
+                          {outboundFormWarnings.samples.join(' • ')}
+                          {outboundFormWarnings.totalCount > outboundFormWarnings.samples.length
+                            ? ` (+${(outboundFormWarnings.totalCount - outboundFormWarnings.samples.length).toLocaleString('vi-VN')} dòng khác)`
+                            : ''}
+                        </span>
+                      )}
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -3035,6 +3184,11 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                                         PL: <span data-user-content="true">{st.packingListNo}</span>
                                       </span>
                                     )}
+                                    {st.currentQuantity <= 0 && st.currentWeightKg <= 0 && (
+                                      <span className="px-1.5 py-0.5 bg-amber-100 text-amber-900 border border-amber-300 rounded text-[10px] font-bold">
+                                        {st.currentQuantity < 0 ? 'Tồn âm' : 'Hết tồn'}
+                                      </span>
+                                    )}
                                     {isAdded && (
                                       <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 rounded text-[10px] font-bold">
                                         ✓ Đã có trong phiếu
@@ -3194,6 +3348,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                               onTogglePkgDropdown={handleTogglePkgDropdown}
                               onPasteCell={handleItemCellPaste}
                               onRemove={removeItemRow}
+                              rowWarning={outboundFormWarnings.byId.get(item.id)}
                             />
                           ))
                         )}

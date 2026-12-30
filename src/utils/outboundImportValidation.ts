@@ -16,7 +16,10 @@ export type OutboundCodeSource = 'explicit' | 'catalog_or_stock' | 'not_found';
 
 export type OutboundValidationErrorCode =
   | 'UNAUTHORIZED_WAREHOUSE'
-  | 'INVALID_QUANTITY'
+  | 'INVALID_QUANTITY';
+
+export type OutboundValidationWarningCode =
+  | 'ZERO_QUANTITY'
   | 'MATERIAL_NOT_FOUND'
   | 'NOT_IN_STOCK'
   | 'INSUFFICIENT_STOCK';
@@ -49,6 +52,8 @@ export interface OutboundRowValidationResult {
   matchedStockMetadata?: OutboundMatchedStockMetadata;
   errorCode?: OutboundValidationErrorCode;
   errorMessage?: string;
+  warningCode?: OutboundValidationWarningCode;
+  warningMessage?: string;
 }
 
 export interface OutboundValidatedRowEntry {
@@ -60,13 +65,19 @@ export interface OutboundValidatedRowEntry {
 export interface OutboundImportValidationSummary {
   results: OutboundRowValidationResult[];
   validRows: OutboundValidatedRowEntry[];
+  warningRows: OutboundValidatedRowEntry[];
   errorRows: OutboundValidatedRowEntry[];
   totalCount: number;
   validCount: number;
+  warningRowCount: number;
+  warningCodeCount: number;
   errorRowCount: number;
   errorCodeCount: number;
   validCodeCount: number;
+  warningCodes: string[];
   errorCodes: string[];
+  negativeStockRowCount: number;
+  zeroQtyRowCount: number;
 }
 
 export interface OutboundImportValidationParams {
@@ -506,10 +517,15 @@ export function validateOutboundExcelImport(
 
   const results: OutboundRowValidationResult[] = new Array(rows.length);
   const validRows: OutboundValidatedRowEntry[] = [];
+  const warningRows: OutboundValidatedRowEntry[] = [];
   const errorRows: OutboundValidatedRowEntry[] = [];
   const errorCodeSet = new Set<string>();
+  const warningCodeSet = new Set<string>();
   const validCodeSet = new Set<string>();
   const errorCodes: string[] = [];
+  const warningCodes: string[] = [];
+  let negativeStockRowCount = 0;
+  let zeroQtyRowCount = 0;
 
   for (let i = 0; i < rows.length; i++) {
     const item = rows[i] || {};
@@ -603,6 +619,17 @@ export function validateOutboundExcelImport(
       }
     };
 
+    const recordWarningMeta = (res: OutboundRowValidationResult) => {
+      warningRows.push({ rowIndex: i, row: item, validation: res });
+      const warnKey = resolvedMaterialCode
+        ? `CODE:${resolvedMaterialCode}`
+        : `NAME:${normalizeMaterialNameLookupKey(resolvedMaterialName) || `ROW_${i}`}`;
+      if (!warningCodeSet.has(warnKey)) {
+        warningCodeSet.add(warnKey);
+        warningCodes.push(resolvedMaterialCode || resolvedMaterialName);
+      }
+    };
+
     if (unauthorizedWarehouseName) {
       recordError(
         'UNAUTHORIZED_WAREHOUSE',
@@ -615,83 +642,34 @@ export function validateOutboundExcelImport(
 
     if (
       (Number.isFinite(rawQtyNum) && rawQtyNum < 0) ||
-      (Number.isFinite(rawWeightNum) && rawWeightNum < 0) ||
-      (requestedQty <= 0 && requestedWeightKg <= 0)
+      (Number.isFinite(rawWeightNum) && rawWeightNum < 0)
     ) {
       const whCodeKey = resolvedMaterialCode ? `${resolvedWh.id}__${resolvedMaterialCode}` : '';
       const curAvail = whCodeKey ? getRemainingQty(whCodeKey) : 0;
       recordError(
         'INVALID_QUANTITY',
-        'Số lượng xuất phải lớn hơn 0.',
+        'Số lượng/Khối lượng xuất không được là số âm.',
         curAvail,
         0
       );
       continue;
     }
 
-    if (!resolvedMaterialCode || codeSource === 'not_found') {
-      recordError(
-        'MATERIAL_NOT_FOUND',
-        `Không tìm thấy mã vật tư cho "${resolvedMaterialName}" (chưa được nhập kho).`,
-        0,
-        0
-      );
-      continue;
-    }
-
-    const whCodeKey = `${resolvedWh.id}__${resolvedMaterialCode}`;
-    const availableBefore = getRemainingQty(whCodeKey);
-    const availableWeightBefore = getRemainingWeight(whCodeKey);
-    const totalAllPositive = totalPositiveStockByCode.get(resolvedMaterialCode) || 0;
+    const whCodeKey = resolvedMaterialCode ? `${resolvedWh.id}__${resolvedMaterialCode}` : '';
+    const availableBefore = whCodeKey ? getRemainingQty(whCodeKey) : 0;
+    const availableWeightBefore = whCodeKey ? getRemainingWeight(whCodeKey) : 0;
+    const totalAllPositive = resolvedMaterialCode
+      ? totalPositiveStockByCode.get(resolvedMaterialCode) || 0
+      : 0;
     const otherWhStockTotal = Math.max(
       0,
       roundQty(totalAllPositive - Math.max(0, availableBefore))
     );
 
-    const isStockEnough =
-      requestedQty > 0
-        ? availableBefore >= requestedQty
-        : availableBefore >= 0 &&
-          availableWeightBefore >= requestedWeightKg &&
-          (availableBefore > 0 || availableWeightBefore > 0);
-
-    if (!isStockEnough) {
-      const neverImportedToWh = !hasInboundByWhCode.has(whCodeKey) && availableBefore <= 0;
-      if (neverImportedToWh) {
-        const hint =
-          otherWhStockTotal > 0
-            ? ` (đang có ${fmtNum(otherWhStockTotal)} ở kho khác)`
-            : '';
-        recordError(
-          'NOT_IN_STOCK',
-          `Chưa nhập kho tại "${resolvedWh.name}" (Tồn: 0 < Xuất: ${fmtNum(requestedQty)})${hint}.`,
-          availableBefore,
-          otherWhStockTotal
-        );
-      } else {
-        recordError(
-          'INSUFFICIENT_STOCK',
-          `Tồn kho không đủ tại "${resolvedWh.name}" (Tồn: ${fmtNum(Math.max(0, availableBefore))} < Xuất: ${fmtNum(requestedQty)}).`,
-          availableBefore,
-          otherWhStockTotal
-        );
-      }
-      continue;
-    }
-
-    const afterQty = roundQty(availableBefore - requestedQty);
-    const afterWeight = Math.round((availableWeightBefore - requestedWeightKg) * 100) / 100;
-    remainingQtyPool.set(whCodeKey, afterQty);
-    remainingWeightPool.set(whCodeKey, afterWeight);
-
-    const matchedStockMetadata = pickBestBucketForExport(
-      whCodeKey,
-      requestedQty,
-      rowPkg,
-      rowPl
-    );
-
-    const catFallback = materialByCode.get(resolvedMaterialCode);
+    const catFallback = resolvedMaterialCode ? materialByCode.get(resolvedMaterialCode) : undefined;
+    const matchedStockMetadata = whCodeKey
+      ? pickBestBucketForExport(whCodeKey, requestedQty, rowPkg, rowPl)
+      : undefined;
     const mergedMeta: OutboundMatchedStockMetadata | undefined = matchedStockMetadata
       ? {
           ...matchedStockMetadata,
@@ -711,6 +689,88 @@ export function validateOutboundExcelImport(
           }
         : undefined;
 
+    if (requestedQty === 0 && requestedWeightKg === 0) {
+      zeroQtyRowCount++;
+      const res: OutboundRowValidationResult = {
+        rowIndex: i,
+        valid: true,
+        resolvedWarehouse: resolvedWh,
+        resolvedMaterialCode,
+        resolvedMaterialName,
+        codeSource,
+        requestedQty: 0,
+        requestedWeightKg: 0,
+        availableStockBefore: availableBefore,
+        availableStockAfter: availableBefore,
+        otherWarehouseStockTotal: otherWhStockTotal,
+        matchedStockMetadata: mergedMeta,
+        warningCode: 'ZERO_QUANTITY',
+        warningMessage:
+          'Số lượng và khối lượng xuất bằng 0 (vẫn cho phép xuất — kiểm tra lại khi rà soát NXT).'
+      };
+      results[i] = res;
+      validRows.push({ rowIndex: i, row: item, validation: res });
+      recordWarningMeta(res);
+      if (resolvedMaterialCode) validCodeSet.add(`CODE:${resolvedMaterialCode}`);
+      continue;
+    }
+
+    if (!resolvedMaterialCode || codeSource === 'not_found') {
+      const afterQty = roundQty(0 - requestedQty);
+      negativeStockRowCount++;
+      const res: OutboundRowValidationResult = {
+        rowIndex: i,
+        valid: true,
+        resolvedWarehouse: resolvedWh,
+        resolvedMaterialCode,
+        resolvedMaterialName,
+        codeSource,
+        requestedQty,
+        requestedWeightKg,
+        availableStockBefore: 0,
+        availableStockAfter: afterQty,
+        otherWarehouseStockTotal: 0,
+        matchedStockMetadata: mergedMeta,
+        warningCode: 'MATERIAL_NOT_FOUND',
+        warningMessage: `Chưa có mã vật tư cho "${resolvedMaterialName}" trong kho/danh mục — vẫn cho phép xuất âm (sẽ tự sinh mã, còn: ${fmtNum(afterQty)}).`
+      };
+      results[i] = res;
+      validRows.push({ rowIndex: i, row: item, validation: res });
+      recordWarningMeta(res);
+      continue;
+    }
+
+    const afterQty = roundQty(availableBefore - requestedQty);
+    const afterWeight = Math.round((availableWeightBefore - requestedWeightKg) * 100) / 100;
+    remainingQtyPool.set(whCodeKey, afterQty);
+    remainingWeightPool.set(whCodeKey, afterWeight);
+
+    const isStockEnough =
+      requestedQty > 0
+        ? availableBefore >= requestedQty
+        : availableBefore >= 0 &&
+          availableWeightBefore >= requestedWeightKg &&
+          (availableBefore > 0 || availableWeightBefore > 0);
+
+    let warningCode: OutboundValidationWarningCode | undefined;
+    let warningMessage: string | undefined;
+
+    if (!isStockEnough) {
+      negativeStockRowCount++;
+      const neverImportedToWh = !hasInboundByWhCode.has(whCodeKey) && availableBefore <= 0;
+      if (neverImportedToWh) {
+        const hint =
+          otherWhStockTotal > 0
+            ? ` (đang có ${fmtNum(otherWhStockTotal)} ở kho khác)`
+            : '';
+        warningCode = 'NOT_IN_STOCK';
+        warningMessage = `Chưa nhập kho tại "${resolvedWh.name}" — vẫn cho phép xuất âm (Tồn: ${fmtNum(availableBefore)} → Còn: ${fmtNum(afterQty)})${hint}.`;
+      } else {
+        warningCode = 'INSUFFICIENT_STOCK';
+        warningMessage = `Tồn kho không đủ tại "${resolvedWh.name}" — vẫn cho phép xuất âm (Tồn: ${fmtNum(availableBefore)} → Còn: ${fmtNum(afterQty)}).`;
+      }
+    }
+
     const res: OutboundRowValidationResult = {
       rowIndex: i,
       valid: true,
@@ -723,22 +783,33 @@ export function validateOutboundExcelImport(
       availableStockBefore: availableBefore,
       availableStockAfter: afterQty,
       otherWarehouseStockTotal: otherWhStockTotal,
-      matchedStockMetadata: mergedMeta
+      matchedStockMetadata: mergedMeta,
+      warningCode,
+      warningMessage
     };
     results[i] = res;
     validRows.push({ rowIndex: i, row: item, validation: res });
+    if (warningCode) {
+      recordWarningMeta(res);
+    }
     validCodeSet.add(`CODE:${resolvedMaterialCode}`);
   }
 
   return {
     results,
     validRows,
+    warningRows,
     errorRows,
     totalCount: rows.length,
     validCount: validRows.length,
+    warningRowCount: warningRows.length,
+    warningCodeCount: warningCodeSet.size,
     errorRowCount: errorRows.length,
     errorCodeCount: errorCodeSet.size,
     validCodeCount: validCodeSet.size,
-    errorCodes
+    warningCodes,
+    errorCodes,
+    negativeStockRowCount,
+    zeroQtyRowCount
   };
 }

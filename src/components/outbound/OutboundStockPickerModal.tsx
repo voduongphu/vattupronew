@@ -66,26 +66,36 @@ export const OutboundStockPickerModal = React.memo<OutboundStockPickerModalProps
     const [stockPage, setStockPage] = useState(1);
     const [stockPageSize, setStockPageSize] = useState(50);
 
+    const [includeZeroStock, setIncludeZeroStock] = useState(false);
+
     // Reset bộ lọc mỗi khi mở lại hộp thoại chọn nhiều mục
     useEffect(() => {
       if (isOpen) {
         setStockPickerWarehouseFilter(defaultWarehouseId || 'all');
         setStockSearch('');
         setStockPage(1);
+        setIncludeZeroStock(false);
       }
     }, [isOpen, defaultWarehouseId]);
 
-    // Lập chỉ mục sẵn 1 lần duy nhất cho các bản ghi còn tồn khả dụng (lọc 50.000+ dòng trong vài ms)
+    // Lập chỉ mục sẵn 1 lần duy nhất cho bản ghi tồn kho (ưu tiên còn tồn lên trước; khi tìm kiếm hoặc bật tùy chọn sẽ hiển thị cả hàng hết tồn/tồn âm)
     const indexedAvailableStock = useMemo<IndexedInventoryStockItem[]>(() => {
       if (!isOpen) return [];
-      const out: IndexedInventoryStockItem[] = [];
+      const positive: IndexedInventoryStockItem[] = [];
+      const nonPositive: IndexedInventoryStockItem[] = [];
       for (let i = 0; i < stockRecords.length; i++) {
         const st = stockRecords[i];
-        if (st.currentQuantity <= 0 && st.currentWeightKg <= 0) continue;
-        out.push(indexInventoryStockRecord(st, getMatchKey(st)));
+        const entry = indexInventoryStockRecord(st, getMatchKey(st));
+        if (st.currentQuantity <= 0 && st.currentWeightKg <= 0) {
+          nonPositive.push(entry);
+        } else {
+          positive.push(entry);
+        }
       }
-      return out;
-    }, [isOpen, stockRecords, getMatchKey]);
+      return includeZeroStock || stockSearch.trim().length > 0
+        ? positive.concat(nonPositive)
+        : positive;
+    }, [isOpen, stockRecords, getMatchKey, includeZeroStock, stockSearch]);
 
     // Tiền lọc theo kho được chọn để khi gõ tìm kiếm không phải quét lại các kho khác
     const warehouseScopedStock = useMemo<IndexedInventoryStockItem[]>(() => {
@@ -248,6 +258,18 @@ export const OutboundStockPickerModal = React.memo<OutboundStockPickerModalProps
                 ))}
               </select>
             </div>
+            <label className="inline-flex items-center gap-1.5 px-3 py-2 bg-amber-50 border border-amber-200 rounded-xl text-[11px] font-semibold text-amber-900 cursor-pointer select-none shrink-0">
+              <input
+                type="checkbox"
+                checked={includeZeroStock}
+                onChange={(e) => {
+                  setIncludeZeroStock(e.target.checked);
+                  setStockPage(1);
+                }}
+                className="w-3.5 h-3.5 rounded text-amber-600 focus:ring-amber-500 border-amber-300"
+              />
+              <span>Hiện cả hết tồn / âm</span>
+            </label>
           </div>
 
           <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
@@ -371,10 +393,19 @@ export const OutboundStockPickerModal = React.memo<OutboundStockPickerModalProps
                                   </span>
                                 )}
                               </td>
-                              <td className="p-3 text-right font-bold text-slate-900 font-mono tabular-nums whitespace-nowrap">
+                              <td
+                                className={`p-3 text-right font-bold font-mono tabular-nums whitespace-nowrap ${
+                                  st.currentQuantity <= 0 ? 'text-rose-700' : 'text-slate-900'
+                                }`}
+                              >
                                 {st.currentQuantity.toLocaleString('vi-VN', {
                                   maximumFractionDigits: 4
                                 })}
+                                {st.currentQuantity <= 0 && (
+                                  <span className="block text-[9px] font-sans font-semibold text-amber-700">
+                                    {st.currentQuantity < 0 ? 'Tồn âm' : 'Hết tồn'}
+                                  </span>
+                                )}
                               </td>
                               <td className="p-3 text-right font-mono font-medium text-emerald-700 tabular-nums whitespace-nowrap">
                                 {st.currentWeightKg.toLocaleString('vi-VN', {

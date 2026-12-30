@@ -32,7 +32,9 @@ import {
   buildDeterministicItemId,
   generateNextOutboundVoucherCode,
   getAuthorizedWarehouses,
-  isWarehouseAuthorized
+  isWarehouseAuthorized,
+  collectUsedMaterialCodeKeys,
+  generateUniqueMaterialCode
 } from '../../utils/additiveMerge';
 import {
   isBlankOutboundField,
@@ -138,11 +140,11 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
   const [receiptToDelete, setReceiptToDelete] = useState<OutboundReceipt | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [isDeleteSelectedModalOpen, setIsDeleteSelectedModalOpen] = useState(false);
-  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
+  const [toast, setToast] = useState<{ message: string; type: 'success' | 'warning' | 'error' } | null>(null);
 
-  const showToast = (message: string, type: 'success' | 'error' = 'success') => {
+  const showToast = (message: string, type: 'success' | 'warning' | 'error' = 'success') => {
     setToast({ message, type });
-    setTimeout(() => setToast(null), 3500);
+    setTimeout(() => setToast(null), type === 'warning' ? 5000 : 3500);
   };
 
   const loadData = () => {
@@ -324,7 +326,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
         );
       } else {
         showToast(
-          `Không có dòng vật tư nào thỏa điều kiện xuất kho (${validationSummary.errorCodeCount.toLocaleString('vi-VN')} mã lỗi chưa nhập kho hoặc tồn kho < số lượng xuất).`,
+          `Không có dòng vật tư hợp lệ để import (${validationSummary.errorRowCount.toLocaleString('vi-VN')} dòng lỗi do không có quyền kho hoặc nhập số âm).`,
           'error'
         );
       }
@@ -435,6 +437,19 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
     let skippedDuplicateCount = 0;
     const newReceipts: OutboundReceipt[] = [];
 
+    let cachedUsedMaterialCodes: Set<string> | null = null;
+    const getUsedMaterialCodes = () => {
+      if (!cachedUsedMaterialCodes) {
+        cachedUsedMaterialCodes = collectUsedMaterialCodeKeys({
+          materials: StorageService.getMaterials(),
+          inbounds: StorageService.getInboundReceipts(),
+          outbounds: existingForAutoNumber,
+          osd: StorageService.getOsdReceipts()
+        });
+      }
+      return cachedUsedMaterialCodes;
+    };
+
     groups.forEach(
       ({
         warehouse: targetWh,
@@ -467,12 +482,18 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
           const pkgNo = String(
             (!isBlankOutboundField(item.packageNo) ? item.packageNo : meta?.packageNo) || ''
           ).trim();
-          const matCode = validation.resolvedMaterialCode;
+          const rawResolvedMatCode = validation.resolvedMaterialCode;
           const matName =
             !isBlankOutboundField(item.materialName) &&
-            String(item.materialName).trim().toUpperCase() !== matCode
+            String(item.materialName).trim().toUpperCase() !== rawResolvedMatCode
               ? String(item.materialName).trim()
               : validation.resolvedMaterialName;
+          const matCode =
+            rawResolvedMatCode ||
+            generateUniqueMaterialCode(getUsedMaterialCodes(), matName || 'Vật tư xuất kho', {
+              warehouse: targetWh,
+              category: String(item.category || meta?.category || '').trim()
+            });
           const plNo = String(
             (!isBlankOutboundField(item.packingListNo)
               ? item.packingListNo
@@ -608,9 +629,31 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
       skippedDuplicateCount > 0
         ? ` Đã bỏ qua ${skippedDuplicateCount.toLocaleString('vi-VN')} nhóm trùng hoàn toàn với phiếu hiện có.`
         : '';
+    const warnParts: string[] = [];
+    if (validationSummary.negativeStockRowCount > 0) {
+      warnParts.push(
+        `${validationSummary.negativeStockRowCount.toLocaleString('vi-VN')} dòng xuất âm/chưa nhập`
+      );
+    }
+    if (validationSummary.zeroQtyRowCount > 0) {
+      warnParts.push(
+        `${validationSummary.zeroQtyRowCount.toLocaleString('vi-VN')} dòng SL = 0`
+      );
+    }
+    const warnNote =
+      warnParts.length > 0
+        ? ` Cảnh báo: ${warnParts.join(', ')} (kiểm tra lại trong mục Kiểm tra toàn vẹn NXT).`
+        : '';
+
     if (validationSummary.errorRowCount > 0) {
       showToast(
-        `Đã import ${newReceipts.length.toLocaleString('vi-VN')} phiếu xuất kho (${validationSummary.validCount.toLocaleString('vi-VN')} mục hàng hợp lệ). Đã bỏ qua ${validationSummary.errorRowCount.toLocaleString('vi-VN')} dòng (${validationSummary.errorCodeCount.toLocaleString('vi-VN')} mã lỗi chưa nhập kho hoặc không đủ tồn kho).${skippedNote}`
+        `Đã import ${newReceipts.length.toLocaleString('vi-VN')} phiếu xuất kho (${validationSummary.validCount.toLocaleString('vi-VN')} dòng). Đã bỏ qua ${validationSummary.errorRowCount.toLocaleString('vi-VN')} dòng lỗi (không có quyền kho hoặc số âm).${warnNote}${skippedNote}`,
+        'warning'
+      );
+    } else if (validationSummary.warningRowCount > 0) {
+      showToast(
+        `Đã import ${newReceipts.length.toLocaleString('vi-VN')} phiếu xuất kho (${validationSummary.validCount.toLocaleString('vi-VN')} dòng).${warnNote}${skippedNote}`,
+        'warning'
       );
     } else {
       showToast(
@@ -949,7 +992,9 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
           className={`fixed bottom-4 right-4 z-[80] max-w-md px-4 py-3 rounded-xl shadow-lg border text-xs font-semibold flex items-center gap-2 animate-in fade-in slide-in-from-bottom-2 ${
             toast.type === 'success'
               ? 'bg-emerald-600 text-white border-emerald-500'
-              : 'bg-rose-600 text-white border-rose-500'
+              : toast.type === 'warning'
+                ? 'bg-amber-600 text-white border-amber-500'
+                : 'bg-rose-600 text-white border-rose-500'
           }`}
         >
           {toast.type === 'success' ? (

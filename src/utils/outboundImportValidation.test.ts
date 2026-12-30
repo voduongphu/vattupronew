@@ -187,10 +187,10 @@ describe('validateOutboundExcelImport', () => {
     assert.equal(r.matchedStockMetadata?.packageNo, 'PKG-01');
   });
 
-  it('rejects unstocked/unknown items and reports unique errorCodeCount while keeping only valid rows', () => {
+  it('allows insufficient/unstocked/unknown items with warnings and tracks cumulative negative stock accurately', () => {
     const summary = validateOutboundExcelImport({
       rows: [
-        // 1. Valid: resolved by name, stock 8 >= 5 -> remaining 3
+        // 1. Valid: resolved by name, stock 8 >= 5 -> remaining 3 (no warning)
         {
           issueCode: 'PXK-010',
           warehouseName: 'Kho Long Phú 1',
@@ -199,7 +199,7 @@ describe('validateOutboundExcelImport', () => {
           quantity: 5,
           weightKg: 500
         },
-        // 2. Error: cumulative stock for VT-VAL-100 now 3 < 4
+        // 2. Allowed with warning: cumulative stock for VT-VAL-100 now 3 < 4 -> remaining -1
         {
           issueCode: 'PXK-010',
           warehouseName: 'Kho Long Phú 1',
@@ -208,7 +208,7 @@ describe('validateOutboundExcelImport', () => {
           quantity: 4,
           weightKg: 400
         },
-        // 3. Valid: cumulative stock for VT-VAL-100 stayed 3 >= 3 -> remaining 0
+        // 3. Allowed with warning: cumulative stock for VT-VAL-100 now -1 < 3 -> remaining -4
         {
           issueCode: 'PXK-010',
           warehouseName: 'Kho Long Phú 1',
@@ -217,7 +217,7 @@ describe('validateOutboundExcelImport', () => {
           quantity: 3,
           weightKg: 300
         },
-        // 4. Error: exists in catalog only, never imported into stock (stock = 0)
+        // 4. Allowed with warning: exists in catalog only, never imported into stock (stock = 0 -> -2)
         {
           issueCode: 'PXK-010',
           warehouseName: 'Kho Long Phú 1',
@@ -226,7 +226,7 @@ describe('validateOutboundExcelImport', () => {
           quantity: 2,
           weightKg: 20
         },
-        // 5. Error: completely unknown material name with blank code
+        // 5. Allowed with warning: completely unknown material name with blank code
         {
           issueCode: 'PXK-010',
           warehouseName: 'Kho Long Phú 1',
@@ -235,7 +235,7 @@ describe('validateOutboundExcelImport', () => {
           quantity: 1,
           weightKg: 10
         },
-        // 6. Error: duplicate error on same unknown material name across another row
+        // 6. Allowed with warning: duplicate warning on same unknown material name across another row
         {
           issueCode: 'PXK-011',
           warehouseName: 'Kho Long Phú 1',
@@ -244,7 +244,7 @@ describe('validateOutboundExcelImport', () => {
           quantity: 2,
           weightKg: 20
         },
-        // 7. Error: explicit code that does not exist in Kho Long Phú 1
+        // 7. Allowed with warning: explicit code that does not exist in Kho Long Phú 1
         {
           issueCode: 'PXK-011',
           warehouseName: 'Kho Long Phú 1',
@@ -261,6 +261,15 @@ describe('validateOutboundExcelImport', () => {
           materialName: 'Ống thép đúc DN200 SCH40',
           quantity: 2,
           weightKg: 1000
+        },
+        // 9. Allowed with warning: zero quantity and zero weight
+        {
+          issueCode: 'PXK-011',
+          warehouseName: 'Kho Long Phú 1',
+          materialCode: 'VT-PIPE-200',
+          materialName: 'Ống thép đúc DN200 SCH40',
+          quantity: 0,
+          weightKg: 0
         }
       ],
       allWarehouses: warehouses,
@@ -268,32 +277,44 @@ describe('validateOutboundExcelImport', () => {
       stockRecords
     });
 
-    assert.equal(summary.totalCount, 8);
-    assert.equal(summary.validCount, 3);
-    assert.equal(summary.errorRowCount, 5);
-    // Distinct failing codes/names: VT-VAL-100, VT-ONLY-CAT, "vật tư chưa từng nhập kho", KHONG-TON-TAI => 4
-    assert.equal(summary.errorCodeCount, 4);
+    assert.equal(summary.totalCount, 9);
+    assert.equal(summary.validCount, 9);
+    assert.equal(summary.errorRowCount, 0);
+    assert.equal(summary.errorCodeCount, 0);
+    assert.equal(summary.warningRowCount, 7);
+    assert.equal(summary.negativeStockRowCount, 6);
+    assert.equal(summary.zeroQtyRowCount, 1);
+    // Distinct warning codes/names: VT-VAL-100, VT-ONLY-CAT, "vật tư chưa từng nhập kho", KHONG-TON-TAI, VT-PIPE-200 => 5
+    assert.equal(summary.warningCodeCount, 5);
 
     assert.equal(summary.results[0].valid, true);
-    assert.equal(summary.results[1].valid, false);
-    assert.equal(summary.results[1].errorCode, 'INSUFFICIENT_STOCK');
+    assert.equal(summary.results[0].warningCode, undefined);
+    assert.equal(summary.results[1].valid, true);
+    assert.equal(summary.results[1].warningCode, 'INSUFFICIENT_STOCK');
+    assert.equal(summary.results[1].availableStockAfter, -1);
     assert.equal(summary.results[2].valid, true);
-    assert.equal(summary.results[2].availableStockAfter, 0);
-    assert.equal(summary.results[3].valid, false);
+    assert.equal(summary.results[2].warningCode, 'INSUFFICIENT_STOCK');
+    assert.equal(summary.results[2].availableStockAfter, -4);
+    assert.equal(summary.results[3].valid, true);
     assert.equal(summary.results[3].resolvedMaterialCode, 'VT-ONLY-CAT');
-    assert.equal(summary.results[3].errorCode, 'NOT_IN_STOCK');
-    assert.equal(summary.results[4].valid, false);
-    assert.equal(summary.results[4].errorCode, 'MATERIAL_NOT_FOUND');
-    assert.equal(summary.results[5].valid, false);
-    assert.equal(summary.results[6].valid, false);
-    assert.equal(summary.results[6].errorCode, 'NOT_IN_STOCK');
+    assert.equal(summary.results[3].warningCode, 'NOT_IN_STOCK');
+    assert.equal(summary.results[4].valid, true);
+    assert.equal(summary.results[4].warningCode, 'MATERIAL_NOT_FOUND');
+    assert.equal(summary.results[5].valid, true);
+    assert.equal(summary.results[5].warningCode, 'MATERIAL_NOT_FOUND');
+    assert.equal(summary.results[6].valid, true);
+    assert.equal(summary.results[6].warningCode, 'NOT_IN_STOCK');
     assert.equal(summary.results[7].valid, true);
+    assert.equal(summary.results[7].warningCode, undefined);
+    assert.equal(summary.results[8].valid, true);
+    assert.equal(summary.results[8].warningCode, 'ZERO_QUANTITY');
+    assert.equal(summary.results[8].availableStockAfter, 3);
   });
 
-  it('tracks stock per warehouse independently and detects unauthorized warehouses for non-admin users', () => {
+  it('tracks stock per warehouse independently, blocks unauthorized warehouses and strictly negative input quantities', () => {
     const summary = validateOutboundExcelImport({
       rows: [
-        // Kho Cát Lái has only 3 of VT-VAL-100 (even though Long Phú 1 has 8) -> error
+        // Kho Cát Lái has only 3 of VT-VAL-100 -> allowed with negative-stock warning (-2)
         {
           issueCode: 'PXK-CL-1',
           warehouseName: 'Kho Cát Lái',
@@ -302,7 +323,7 @@ describe('validateOutboundExcelImport', () => {
           quantity: 5,
           weightKg: 500
         },
-        // Kho Long Phú 1 is NOT authorized for this non-admin user -> error
+        // Kho Long Phú 1 is NOT authorized for this non-admin user -> hard error
         {
           issueCode: 'PXK-LP-1',
           warehouseName: 'Kho Long Phú 1',
@@ -310,6 +331,15 @@ describe('validateOutboundExcelImport', () => {
           materialName: 'Ống thép đúc DN200 SCH40',
           quantity: 1,
           weightKg: 500
+        },
+        // Strictly negative input quantity -> hard error
+        {
+          issueCode: 'PXK-CL-2',
+          warehouseName: 'Kho Cát Lái',
+          materialCode: 'VT-VAL-100',
+          materialName: 'Van cầu áp lực cao DN100',
+          quantity: -2,
+          weightKg: 0
         }
       ],
       allWarehouses: warehouses,
@@ -320,14 +350,20 @@ describe('validateOutboundExcelImport', () => {
       stockRecords
     });
 
-    assert.equal(summary.validCount, 0);
+    assert.equal(summary.validCount, 1);
+    assert.equal(summary.warningRowCount, 1);
     assert.equal(summary.errorRowCount, 2);
-    assert.equal(summary.results[0].errorCode, 'INSUFFICIENT_STOCK');
+    assert.equal(summary.results[0].valid, true);
+    assert.equal(summary.results[0].warningCode, 'INSUFFICIENT_STOCK');
     assert.equal(summary.results[0].availableStockBefore, 3);
+    assert.equal(summary.results[0].availableStockAfter, -2);
+    assert.equal(summary.results[1].valid, false);
     assert.equal(summary.results[1].errorCode, 'UNAUTHORIZED_WAREHOUSE');
+    assert.equal(summary.results[2].valid, false);
+    assert.equal(summary.results[2].errorCode, 'INVALID_QUANTITY');
   });
 
-  it('parses real outbound Excel rows with blank materialCode and validates against warehouse stock', async () => {
+  it('parses real outbound Excel rows with blank materialCode and flags unknown items as warnings', async () => {
     const file = buildXlsxFile([
       ['Số phiếu (*)', 'Kho xuất (*)', 'Mã vật tư', 'Tên vật tư (*)', 'ĐVT', 'Số lượng (*)', 'Khối lượng (Kg)'],
       ['PX-2026-099', 'Kho Long Phú 1', '', 'Van cầu áp lực cao DN100', 'Bộ', 3, 300],
@@ -345,10 +381,11 @@ describe('validateOutboundExcelImport', () => {
       stockRecords
     });
 
-    assert.equal(summary.validCount, 1);
-    assert.equal(summary.errorRowCount, 1);
-    assert.equal(summary.errorCodeCount, 1);
+    assert.equal(summary.validCount, 2);
+    assert.equal(summary.errorRowCount, 0);
+    assert.equal(summary.warningRowCount, 1);
+    assert.equal(summary.warningCodeCount, 1);
     assert.equal(summary.validRows[0].validation.resolvedMaterialCode, 'VT-VAL-100');
-    assert.equal(summary.errorRows[0].validation.errorCode, 'MATERIAL_NOT_FOUND');
+    assert.equal(summary.warningRows[0].validation.warningCode, 'MATERIAL_NOT_FOUND');
   });
 });

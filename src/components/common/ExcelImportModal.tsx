@@ -69,7 +69,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
   // Phân trang cho bảng xem trước (đảm bảo mượt tuyệt đối với 100.000+ dòng)
   const [previewPage, setPreviewPage] = useState(1);
   const [previewPageSize, setPreviewPageSize] = useState(50);
-  const [outboundPreviewFilter, setOutboundPreviewFilter] = useState<'all' | 'valid' | 'error'>('all');
+  const [outboundPreviewFilter, setOutboundPreviewFilter] = useState<'all' | 'valid' | 'warning' | 'error'>('all');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const bodyScrollRef = useRef<HTMLDivElement>(null);
@@ -193,6 +193,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
     for (let i = 0; i < parsedRows.length; i++) {
       const val = outboundValidation.results[i];
       if (outboundPreviewFilter === 'valid' && !val?.valid) continue;
+      if (outboundPreviewFilter === 'warning' && !(val?.valid && val?.warningCode)) continue;
       if (outboundPreviewFilter === 'error' && val?.valid) continue;
       entries.push({ row: parsedRows[i], globalIdx: i, validation: val });
     }
@@ -644,7 +645,9 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
                       ? outboundValidation.validCount > 0
                         ? 'bg-amber-50/90 border-amber-300 text-amber-950'
                         : 'bg-rose-50/90 border-rose-300 text-rose-950'
-                      : 'bg-emerald-50/90 border-emerald-200 text-emerald-950'
+                      : outboundValidation.warningRowCount > 0
+                        ? 'bg-amber-50/90 border-amber-300 text-amber-950'
+                        : 'bg-emerald-50/90 border-emerald-200 text-emerald-950'
                   }`}
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
@@ -655,6 +658,8 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
                             outboundValidation.validCount > 0 ? 'text-amber-600' : 'text-rose-600'
                           }`}
                         />
+                      ) : outboundValidation.warningRowCount > 0 ? (
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
                       ) : (
                         <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
                       )}
@@ -664,31 +669,63 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
                             <div className="font-bold">
                               Phát hiện{' '}
                               <span className="text-rose-700">
-                                {outboundValidation.errorCodeCount.toLocaleString('vi-VN')} mã lỗi
+                                {outboundValidation.errorRowCount.toLocaleString('vi-VN')} dòng lỗi
                               </span>{' '}
-                              ({outboundValidation.errorRowCount.toLocaleString('vi-VN')} /{' '}
-                              {outboundValidation.totalCount.toLocaleString('vi-VN')} dòng không đạt điều kiện xuất kho)
+                              (không có quyền kho hoặc nhập số âm)
+                              {outboundValidation.warningRowCount > 0
+                                ? ` và ${outboundValidation.warningRowCount.toLocaleString('vi-VN')} dòng cảnh báo xuất âm/SL = 0`
+                                : ''}
                             </div>
                             <p className="text-[11px] leading-relaxed">
                               {outboundValidation.validCount > 0 ? (
                                 <>
-                                  Chỉ các dòng thỏa điều kiện (có mã vật tư trong kho và{' '}
-                                  <strong>Tồn kho ≥ Số lượng xuất</strong>) mới được phép xuất:{' '}
                                   <strong className="text-emerald-700">
                                     {outboundValidation.validCount.toLocaleString('vi-VN')} dòng hợp lệ
                                   </strong>{' '}
-                                  sẽ được import;{' '}
+                                  (bao gồm cả dòng xuất âm hoặc số lượng bằng 0 nếu có) sẽ được import;{' '}
                                   <strong className="text-rose-700">
                                     {outboundValidation.errorRowCount.toLocaleString('vi-VN')} dòng lỗi
                                   </strong>{' '}
-                                  sẽ tự động được bỏ qua để không gây âm tồn kho.
+                                  sẽ tự động được bỏ qua.
                                 </>
                               ) : (
                                 <>
-                                  Không có mặt hàng nào thỏa điều kiện xuất kho (mã/tên vật tư chưa được nhập kho
-                                  hoặc số lượng tồn kho nhỏ hơn số lượng xuất). Vui lòng nhập kho trước khi thực hiện xuất kho.
+                                  Không có dòng hợp lệ để import (các dòng đều không có quyền kho hoặc chứa số lượng/khối lượng âm).
                                 </>
                               )}
+                            </p>
+                          </>
+                        ) : outboundValidation.warningRowCount > 0 ? (
+                          <>
+                            <div className="font-bold text-amber-950">
+                              Cảnh báo:{' '}
+                              <span className="text-amber-700">
+                                {outboundValidation.warningRowCount.toLocaleString('vi-VN')} /{' '}
+                                {outboundValidation.totalCount.toLocaleString('vi-VN')} dòng
+                              </span>{' '}
+                              sẽ xuất âm hoặc có số lượng bằng 0 (vẫn cho phép import)
+                            </div>
+                            <p className="text-[11px] leading-relaxed text-amber-900">
+                              Hệ thống vẫn cho phép import toàn bộ{' '}
+                              <strong className="text-emerald-800">
+                                {outboundValidation.validCount.toLocaleString('vi-VN')} dòng
+                              </strong>{' '}
+                              để bạn rà soát và nhập trả kho trong mục <strong>Kiểm tra toàn vẹn NXT</strong> sau này
+                              {outboundValidation.negativeStockRowCount > 0
+                                ? ` (Xuất âm/chưa nhập: ${outboundValidation.negativeStockRowCount.toLocaleString('vi-VN')} dòng`
+                                : ''}
+                              {outboundValidation.negativeStockRowCount > 0 && outboundValidation.zeroQtyRowCount > 0
+                                ? ' • '
+                                : outboundValidation.zeroQtyRowCount > 0
+                                  ? ' ('
+                                  : ''}
+                              {outboundValidation.zeroQtyRowCount > 0
+                                ? `SL bằng 0: ${outboundValidation.zeroQtyRowCount.toLocaleString('vi-VN')} dòng`
+                                : ''}
+                              {outboundValidation.negativeStockRowCount > 0 || outboundValidation.zeroQtyRowCount > 0
+                                ? ')'
+                                : ''}
+                              .
                             </p>
                           </>
                         ) : (
@@ -708,11 +745,16 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
 
                     <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold shrink-0">
                       <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200">
-                        Hợp lệ: {outboundValidation.validCount.toLocaleString('vi-VN')}
+                        Cho phép import: {outboundValidation.validCount.toLocaleString('vi-VN')}
                       </span>
+                      {outboundValidation.warningRowCount > 0 && (
+                        <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300">
+                          Cảnh báo: {outboundValidation.warningRowCount.toLocaleString('vi-VN')}
+                        </span>
+                      )}
                       {outboundValidation.errorRowCount > 0 && (
                         <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-200">
-                          Mã lỗi: {outboundValidation.errorCodeCount.toLocaleString('vi-VN')} ({outboundValidation.errorRowCount.toLocaleString('vi-VN')} dòng)
+                          Lỗi: {outboundValidation.errorRowCount.toLocaleString('vi-VN')}
                         </span>
                       )}
                     </div>
@@ -733,6 +775,26 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
                       {outboundValidation.errorCodes.length > 6 && (
                         <span className="text-rose-700 font-medium">
                           ... (+{(outboundValidation.errorCodes.length - 6).toLocaleString('vi-VN')} mã khác)
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {outboundValidation.warningCodes.length > 0 && (
+                    <div className="pl-6 text-[11px] text-amber-900 flex flex-wrap items-center gap-1">
+                      <span className="font-semibold">Mã/Vật tư cảnh báo (xuất âm / SL=0):</span>
+                      {outboundValidation.warningCodes.slice(0, 6).map((code, idx) => (
+                        <span
+                          key={`warn-${code}-${idx}`}
+                          className="font-mono bg-white/80 border border-amber-300 px-1.5 py-0.5 rounded text-[10px]"
+                          data-user-content="true"
+                        >
+                          {code}
+                        </span>
+                      ))}
+                      {outboundValidation.warningCodes.length > 6 && (
+                        <span className="text-amber-800 font-medium">
+                          ... (+{(outboundValidation.warningCodes.length - 6).toLocaleString('vi-VN')} mã khác)
                         </span>
                       )}
                     </div>
@@ -800,52 +862,73 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
                   <span className="text-xs font-semibold text-slate-700">
                     Xem trước dữ liệu bóc tách ({parsedRows.length.toLocaleString('vi-VN')} mặt hàng)
                   </span>
-                  {type === 'outbound' && outboundValidation && outboundValidation.errorRowCount > 0 && (
-                    <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[11px]">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOutboundPreviewFilter('all');
-                          setPreviewPage(1);
-                        }}
-                        className={`px-2 py-0.5 rounded-md font-semibold transition ${
-                          outboundPreviewFilter === 'all'
-                            ? 'bg-white text-slate-900 shadow-sm'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        Tất cả ({outboundValidation.totalCount.toLocaleString('vi-VN')})
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOutboundPreviewFilter('valid');
-                          setPreviewPage(1);
-                        }}
-                        className={`px-2 py-0.5 rounded-md font-semibold transition ${
-                          outboundPreviewFilter === 'valid'
-                            ? 'bg-emerald-600 text-white shadow-sm'
-                            : 'text-emerald-700 hover:bg-emerald-50'
-                        }`}
-                      >
-                        Hợp lệ ({outboundValidation.validCount.toLocaleString('vi-VN')})
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOutboundPreviewFilter('error');
-                          setPreviewPage(1);
-                        }}
-                        className={`px-2 py-0.5 rounded-md font-semibold transition ${
-                          outboundPreviewFilter === 'error'
-                            ? 'bg-rose-600 text-white shadow-sm'
-                            : 'text-rose-700 hover:bg-rose-50'
-                        }`}
-                      >
-                        Lỗi ({outboundValidation.errorRowCount.toLocaleString('vi-VN')})
-                      </button>
-                    </div>
-                  )}
+                  {type === 'outbound' &&
+                    outboundValidation &&
+                    (outboundValidation.warningRowCount > 0 ||
+                      outboundValidation.errorRowCount > 0) && (
+                      <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOutboundPreviewFilter('all');
+                            setPreviewPage(1);
+                          }}
+                          className={`px-2 py-0.5 rounded-md font-semibold transition ${
+                            outboundPreviewFilter === 'all'
+                              ? 'bg-white text-slate-900 shadow-sm'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Tất cả ({outboundValidation.totalCount.toLocaleString('vi-VN')})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOutboundPreviewFilter('valid');
+                            setPreviewPage(1);
+                          }}
+                          className={`px-2 py-0.5 rounded-md font-semibold transition ${
+                            outboundPreviewFilter === 'valid'
+                              ? 'bg-emerald-600 text-white shadow-sm'
+                              : 'text-emerald-700 hover:bg-emerald-50'
+                          }`}
+                        >
+                          Hợp lệ ({outboundValidation.validCount.toLocaleString('vi-VN')})
+                        </button>
+                        {outboundValidation.warningRowCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOutboundPreviewFilter('warning');
+                              setPreviewPage(1);
+                            }}
+                            className={`px-2 py-0.5 rounded-md font-semibold transition ${
+                              outboundPreviewFilter === 'warning'
+                                ? 'bg-amber-600 text-white shadow-sm'
+                                : 'text-amber-700 hover:bg-amber-50'
+                            }`}
+                          >
+                            Cảnh báo ({outboundValidation.warningRowCount.toLocaleString('vi-VN')})
+                          </button>
+                        )}
+                        {outboundValidation.errorRowCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOutboundPreviewFilter('error');
+                              setPreviewPage(1);
+                            }}
+                            className={`px-2 py-0.5 rounded-md font-semibold transition ${
+                              outboundPreviewFilter === 'error'
+                                ? 'bg-rose-600 text-white shadow-sm'
+                                : 'text-rose-700 hover:bg-rose-50'
+                            }`}
+                          >
+                            Lỗi ({outboundValidation.errorRowCount.toLocaleString('vi-VN')})
+                          </button>
+                        )}
+                      </div>
+                    )}
                 </div>
                 {type !== 'materials' ? (
                   <span className="text-xs text-slate-500">
@@ -1059,8 +1142,8 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
                                         </span>
                                       </>
                                     ) : (
-                                      <span className="font-sans font-medium text-[10px] px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 border border-rose-200">
-                                        Chưa có mã / Chưa nhập kho
+                                      <span className="font-sans font-medium text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300">
+                                        Sẽ tự sinh mã
                                       </span>
                                     )
                                   ) : r.materialCode ? (
@@ -1105,7 +1188,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
                               </td>
                               {type === 'outbound' && validation && (
                                 <td className="p-2.5">
-                                  {validation.valid ? (
+                                  {validation.valid && !validation.warningCode ? (
                                     <div className="space-y-0.5">
                                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200">
                                         <CheckCircle2 className="w-3 h-3 shrink-0" />
@@ -1116,6 +1199,30 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
                                         {' → '}
                                         Còn: <strong className="text-emerald-700">{validation.availableStockAfter.toLocaleString('vi-VN')}</strong>
                                       </div>
+                                    </div>
+                                  ) : validation.valid && validation.warningCode ? (
+                                    <div className="space-y-0.5">
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-900 border border-amber-300">
+                                        <AlertCircle className="w-3 h-3 shrink-0" />
+                                        <span>
+                                          {validation.warningCode === 'ZERO_QUANTITY'
+                                            ? 'SL bằng 0'
+                                            : 'Cảnh báo xuất âm'}
+                                        </span>
+                                      </span>
+                                      <div className="text-[11px] text-amber-900 leading-snug">
+                                        {validation.warningMessage}
+                                      </div>
+                                      {validation.warningCode !== 'ZERO_QUANTITY' && (
+                                        <div className="text-[11px] text-slate-600 font-mono">
+                                          Tồn: <strong className="text-slate-800">{validation.availableStockBefore.toLocaleString('vi-VN')}</strong>
+                                          {' → '}
+                                          Còn:{' '}
+                                          <strong className={validation.availableStockAfter < 0 ? 'text-rose-700' : 'text-amber-800'}>
+                                            {validation.availableStockAfter.toLocaleString('vi-VN')}
+                                          </strong>
+                                        </div>
+                                      )}
                                     </div>
                                   ) : (
                                     <div className="space-y-0.5">
@@ -1219,7 +1326,15 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
                     isSaving ||
                     (type === 'outbound' && outboundValidation !== null && outboundValidation.validCount === 0)
                   }
-                  className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-lg shadow-emerald-600/20 transition active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed min-h-[42px]"
+                  className={`w-full sm:w-auto flex items-center justify-center gap-1.5 px-5 py-2.5 text-white text-xs font-bold rounded-xl shadow-lg transition active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed min-h-[42px] ${
+                    type === 'outbound' &&
+                    outboundValidation &&
+                    outboundValidation.validCount > 0 &&
+                    outboundValidation.errorRowCount === 0 &&
+                    outboundValidation.warningRowCount > 0
+                      ? 'bg-amber-600 hover:bg-amber-700 shadow-amber-600/20'
+                      : 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/20'
+                  }`}
                 >
                   {isSaving ? (
                     <>
@@ -1245,6 +1360,13 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
                         <span>
                           Chỉ Import {outboundValidation.validCount.toLocaleString('vi-VN')} Dòng Hợp Lệ (Bỏ qua{' '}
                           {outboundValidation.errorRowCount.toLocaleString('vi-VN')} lỗi)
+                        </span>
+                      </>
+                    ) : outboundValidation.warningRowCount > 0 ? (
+                      <>
+                        <AlertCircle className="w-4 h-4 shrink-0" />
+                        <span>
+                          Vẫn Import {outboundValidation.validCount.toLocaleString('vi-VN')} Dòng ({outboundValidation.warningRowCount.toLocaleString('vi-VN')} cảnh báo)
                         </span>
                       </>
                     ) : (
