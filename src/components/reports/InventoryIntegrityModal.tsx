@@ -21,7 +21,10 @@ import { exportToExcel } from '../../services/excelService';
 import { useAuth } from '../../context/AuthContext';
 import { ModalCloseButton, ModalGuard } from '../../context/ModalContext';
 import { buildNormalizedSearchTerms, roundQty } from '../../utils/additiveMerge';
-import { matchesInventoryStockSearch } from '../../utils/inventoryStockSearch';
+import {
+  isCodeLikeSearchTerms,
+  matchInventoryStockSearchTier
+} from '../../utils/inventoryStockSearch';
 import {
   analyzeInventoryIntegrity,
   buildReconciliationVouchers,
@@ -327,7 +330,23 @@ export const InventoryIntegrityModal: React.FC<InventoryIntegrityModalProps> = (
 
     const searchTerms = buildNormalizedSearchTerms(searchQuery);
     if (!searchTerms) return source;
-    return source.filter(({ record }) => matchesInventoryStockSearch(record, searchTerms));
+    const preferDirect = isCodeLikeSearchTerms(searchTerms);
+    const chunkHitCache = new Map<string, boolean>();
+    const directHits: typeof source = [];
+    const extraHits: typeof source = [];
+    for (let i = 0; i < source.length; i++) {
+      const row = source[i];
+      const tier = matchInventoryStockSearchTier(row.record, searchTerms, chunkHitCache);
+      if (tier === 1) {
+        directHits.push(row);
+      } else if (tier === 2 && (!preferDirect || directHits.length === 0)) {
+        extraHits.push(row);
+      }
+    }
+    if (preferDirect && directHits.length > 0) {
+      return directHits;
+    }
+    return extraHits.length === 0 ? directHits : directHits.concat(extraHits);
   }, [activeTab, integrityReport, perWarehouseRecords, issueMap, searchQuery]);
 
   useEffect(() => {

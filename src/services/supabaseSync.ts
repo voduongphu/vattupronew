@@ -89,6 +89,8 @@ import {
   parseMetaDigestV2,
   extractCountFromDigestPart,
   computeDomainSyncPlan,
+  computeItemsChunkDigest,
+  buildStableMaterialChunks,
   createEmptyPendingOutbox,
   sanitizePendingOutbox,
   mergePendingOutboxMutation,
@@ -125,6 +127,11 @@ import {
   mergeReceiptIndexEntriesPreservingCloud,
   shouldCommitWorkspaceManifest,
   buildCommittedMetaDigestParts,
+  diffDomainChunksForUpload,
+  diffReceiptChunkIndicesForUpload,
+  diffRemoteChunksToDownload,
+  isRealChunkDigest,
+  type ExistingDomainChunkDigestRow,
   type PushedDomainsMap
 } from '../utils/supabaseSyncHelpers';
 
@@ -202,10 +209,47 @@ const ACTIVE_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 
 const PENDING_OUTBOX_KEY = `vtp_supabase_pending_outbox_v1_${WORKSPACE_ID}`;
 const CHECKPOINT_KEY_PREFIX = `vtp_supabase_checkpoint_v1_${WORKSPACE_ID}_`;
+const MATERIALS_CHUNK_DIGESTS_KEY = `vtp_supabase_mat_chunk_digests_v1_${WORKSPACE_ID}`;
 
 const stateListeners = new Set<(state: CloudSyncSnapshotState) => void>();
 const authReadyWaiters = new Set<() => void>();
 const transferTracker = createSyncTransferTracker({ throttleMs: 80 });
+let materialChunkIndexByCode = new Map<string, number>();
+
+function readMaterialsChunkDigestCache(): Map<string, string> {
+  const map = new Map<string, string>();
+  try {
+    const raw = localStorage.getItem(MATERIALS_CHUNK_DIGESTS_KEY);
+    if (!raw) return map;
+    const parsed = JSON.parse(raw) as Record<string, string>;
+    if (!parsed || typeof parsed !== 'object') return map;
+    for (const [k, v] of Object.entries(parsed)) {
+      if (k && typeof v === 'string' && isRealChunkDigest(v)) {
+        map.set(k, v);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return map;
+}
+
+function writeMaterialsChunkDigestCache(map: ReadonlyMap<string, string>): void {
+  try {
+    const obj: Record<string, string> = {};
+    map.forEach((v, k) => {
+      if (k && isRealChunkDigest(v)) obj[k] = v;
+    });
+    localStorage.setItem(MATERIALS_CHUNK_DIGESTS_KEY, JSON.stringify(obj));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function parseChunkIndexFromId(chunkId: string): number {
+  const m = String(chunkId || '').match(/(\d+)$/);
+  return m ? Number(m[1]) : -1;
+}
 
 const initialManualCloudPaused = readManualCloudPauseFlag();
 const initialManualPauseNotice = initialManualCloudPaused ? formatManualCloudPauseNotice() : null;
@@ -710,18 +754,18 @@ function attachWorkspaceRealtimeChannel(): void {
 // Đã bỏ kênh Realtime riêng trên vtp_domain_chunks (gây đẩy toàn bộ chunk vật tư/phiếu qua WebSocket xuống điện thoại).
 // Các thay đổi OSD đã cập nhật meta_digest trên vtp_workspaces nên attachWorkspaceRealtimeChannel tự động kích hoạt đồng bộ.
 
-async function fetchDomainChunks<T>(domain: string): Promise<T[]> {
+async function fetchDomainChunkDigests(domain: string): Promise<ExistingDomainChunkDigestRow[]> {
   if (!supabase) return [];
   const client = supabase;
-  const pageSize = isLikelyMobileDevice() ? 5 : 15;
-  const results: T[] = [];
+  const pageSize = 500;
+  const rowsOut: ExistingDomainChunkDigestRow[] = [];
   let offset = 0;
 
   while (true) {
-    const rows = await runSupabaseOp(`Hết thời gian tải dữ liệu (${domain}) từ Supabase.`, async () => {
+    const rows = await runSupabaseOp(`Hết thời gian kiểm tra phân mảnh (${domain}) từ Supabase.`, async () => {
       const { data, error } = await client
         .from('vtp_domain_chunks')
-        .select('chunk_id, payload')
+        .select('chunk_id, digest')
         .eq('workspace_id', WORKSPACE_ID)
         .eq('domain', domain)
         .order('chunk_id', { ascending: true })
@@ -731,13 +775,88 @@ async function fetchDomainChunks<T>(domain: string): Promise<T[]> {
         if (isQuotaExceededError(error)) notifyCloudQuotaExceeded(300_000, error);
         throw error;
       }
-      return (data || []) as Array<{ chunk_id: string; payload: any }>;
+      return (data || []) as ExistingDomainChunkDigestRow[];
+    });
+
+    rowsOut.push(...rows);
+    if (rows.length < pageSize) break;
+    offset += pageSize;
+  }
+
+  return rowsOut;
+}
+
+async function fetchDomainChunks<T>(
+  domain: string,
+  options?: {
+    onlyChunkIds?: readonly string[];
+    onChunkLoaded?: (chunkId: string, digest: string, items: T[]) => void;
+  }
+): Promise<T[]> {
+  if (!supabase) return [];
+  const client = supabase;
+  const pageSize = isLikelyMobileDevice() ? 5 : 15;
+  const results: T[] = [];
+
+  if (options?.onlyChunkIds) {
+    const targetIds = options.onlyChunkIds.filter(Boolean);
+    if (targetIds.length === 0) return [];
+    const idBatches = chunkArray(targetIds, pageSize);
+    for (const batch of idBatches) {
+      const rows = await runSupabaseOp(`Hết thời gian tải dữ liệu (${domain}) từ Supabase.`, async () => {
+        const { data, error } = await client
+          .from('vtp_domain_chunks')
+          .select('chunk_id, digest, payload')
+          .eq('workspace_id', WORKSPACE_ID)
+          .eq('domain', domain)
+          .in('chunk_id', batch)
+          .order('chunk_id', { ascending: true });
+
+        if (error) {
+          if (isQuotaExceededError(error)) notifyCloudQuotaExceeded(300_000, error);
+          throw error;
+        }
+        return (data || []) as Array<{ chunk_id: string; digest?: string; payload: any }>;
+      });
+
+      for (const r of rows) {
+        const items = r.payload?.items;
+        if (Array.isArray(items)) {
+          results.push(...(items as T[]));
+          options.onChunkLoaded?.(String(r.chunk_id), String(r.digest || ''), items as T[]);
+          if (transferTracker.isActive()) {
+            transferTracker.recordDownload(estimateCompactPayloadBytes(items));
+          }
+        }
+      }
+    }
+    return results;
+  }
+
+  let offset = 0;
+
+  while (true) {
+    const rows = await runSupabaseOp(`Hết thời gian tải dữ liệu (${domain}) từ Supabase.`, async () => {
+      const { data, error } = await client
+        .from('vtp_domain_chunks')
+        .select('chunk_id, digest, payload')
+        .eq('workspace_id', WORKSPACE_ID)
+        .eq('domain', domain)
+        .order('chunk_id', { ascending: true })
+        .range(offset, offset + pageSize - 1);
+
+      if (error) {
+        if (isQuotaExceededError(error)) notifyCloudQuotaExceeded(300_000, error);
+        throw error;
+      }
+      return (data || []) as Array<{ chunk_id: string; digest?: string; payload: any }>;
     });
 
     for (const r of rows) {
       const items = r.payload?.items;
       if (Array.isArray(items)) {
         results.push(...(items as T[]));
+        options?.onChunkLoaded?.(String(r.chunk_id), String(r.digest || ''), items as T[]);
         if (transferTracker.isActive()) {
           transferTracker.recordDownload(estimateCompactPayloadBytes(items));
         }
@@ -749,6 +868,68 @@ async function fetchDomainChunks<T>(domain: string): Promise<T[]> {
   }
 
   return results;
+}
+
+async function fetchMaterialsChunksIncremental(
+  localMatsCount: number,
+  remoteMatsCount: number
+): Promise<{
+  mode: 'skip' | 'delta' | 'full';
+  items: MaterialItem[];
+}> {
+  const remoteRows = await fetchDomainChunkDigests('materials');
+  if (remoteRows.length === 0) {
+    return { mode: 'skip', items: [] };
+  }
+
+  const cachedDigests = readMaterialsChunkDigestCache();
+  const canUseDeltaOrSkip =
+    localMatsCount > 0 &&
+    cachedDigests.size > 0 &&
+    (remoteMatsCount <= 0 || localMatsCount === remoteMatsCount || cachedDigests.size === remoteRows.length);
+
+  const plan = canUseDeltaOrSkip
+    ? diffRemoteChunksToDownload({ remoteRows, cachedDigestByChunkId: cachedDigests })
+    : { mode: 'full' as const, dirtyChunkIds: remoteRows.map((r) => String(r.chunk_id)) };
+
+  if (plan.mode === 'skip' && (remoteMatsCount <= 0 || localMatsCount >= remoteMatsCount)) {
+    return { mode: 'skip', items: [] };
+  }
+
+  const effectiveMode =
+    plan.mode === 'skip' || (plan.mode === 'delta' && localMatsCount === 0)
+      ? 'full'
+      : plan.mode;
+
+  const nextDigestCache =
+    effectiveMode === 'full' ? new Map<string, string>() : new Map(cachedDigests);
+  const nextIndexByCode =
+    effectiveMode === 'full' ? new Map<string, number>() : new Map(materialChunkIndexByCode);
+
+  const items = await fetchDomainChunks<MaterialItem>('materials', {
+    onlyChunkIds: effectiveMode === 'delta' ? plan.dirtyChunkIds : undefined,
+    onChunkLoaded: (chunkId, digest, chunkItems) => {
+      const realDigest = isRealChunkDigest(digest) ? digest : computeItemsChunkDigest(chunkItems);
+      nextDigestCache.set(chunkId, realDigest);
+      const chunkIdx = parseChunkIndexFromId(chunkId);
+      if (chunkIdx >= 0) {
+        for (let i = 0; i < chunkItems.length; i++) {
+          const code = normKey(chunkItems[i].code || chunkItems[i].id);
+          if (code) nextIndexByCode.set(code, chunkIdx);
+        }
+      }
+    }
+  });
+
+  if (effectiveMode === 'full' && items.length > 0) {
+    materialChunkIndexByCode = nextIndexByCode;
+    writeMaterialsChunkDigestCache(nextDigestCache);
+  } else if (effectiveMode === 'delta' && items.length > 0) {
+    materialChunkIndexByCode = nextIndexByCode;
+    writeMaterialsChunkDigestCache(nextDigestCache);
+  }
+
+  return { mode: effectiveMode, items };
 }
 
 async function fetchTombstonesFromCloud(): Promise<TombstoneMap> {
@@ -802,25 +983,40 @@ async function writeDomainChunks<T>(
   items: T[],
   userUid: string,
   chunkSize = DOMAIN_CHUNK_SIZE,
-  prevChunkCount?: number
+  prevChunkCount?: number,
+  options?: {
+    preChunked?: { chunks: T[][]; chunkDigests?: string[] };
+    onSyncedDigests?: (digestByChunkId: Map<string, string>) => void;
+  }
 ): Promise<number> {
   if (!supabase) return 0;
   const client = supabase;
-  const chunks = chunkArray(items, chunkSize);
+  const chunks = options?.preChunked?.chunks ?? chunkArray(items, chunkSize);
+  const chunkIds = chunks.map((_, idx) => `chunk_${String(idx).padStart(4, '0')}`);
+  const chunkDigests =
+    options?.preChunked?.chunkDigests && options.preChunked.chunkDigests.length === chunks.length
+      ? options.preChunked.chunkDigests
+      : chunks.map((ch) => computeItemsChunkDigest(ch));
+
   const nowIso = new Date().toISOString();
 
-  if (chunks.length > 0) {
-    const rows = chunks.map((chunkItems, idx) => {
-      const payload = { items: chunkItems };
+  // Tải metadata nhẹ (chỉ chunk_id & digest, KHÔNG tải payload) để bỏ qua mọi chunk không thay đổi
+  const shouldDiffExisting = prevChunkCount === undefined || prevChunkCount > 0;
+  const existingRows = shouldDiffExisting ? await fetchDomainChunkDigests(domain) : [];
+  const diff = diffDomainChunksForUpload({ chunkIds, chunkDigests, existingRows });
+
+  if (diff.dirtyIndices.length > 0) {
+    const rows = diff.dirtyIndices.map((idx) => {
+      const chunkItems = chunks[idx];
       if (transferTracker.isActive()) {
         transferTracker.recordUpload(estimateCompactPayloadBytes(chunkItems));
       }
       return {
         workspace_id: WORKSPACE_ID,
         domain,
-        chunk_id: `chunk_${String(idx).padStart(4, '0')}`,
-        payload,
-        digest: `${chunkItems.length}`,
+        chunk_id: chunkIds[idx],
+        payload: { items: chunkItems },
+        digest: chunkDigests[idx],
         updated_by_uid: userUid,
         updated_at: nowIso
       };
@@ -841,35 +1037,24 @@ async function writeDomainChunks<T>(
     }
   }
 
-  // Only inspect & clean stale chunks when count is unknown or actually shrank
-  const shouldCleanStale = prevChunkCount === undefined || prevChunkCount > chunks.length;
-  if (shouldCleanStale) {
-    const existing = await runSupabaseOp(`Hết thời gian dọn dữ liệu cũ (${domain}) trên Supabase.`, async () => {
-      const { data, error } = await client
+  if (diff.staleChunkIds.length > 0) {
+    await runSupabaseOp(`Hết thời gian xóa phân mảnh cũ (${domain}) trên Supabase.`, async () => {
+      const { error } = await client
         .from('vtp_domain_chunks')
-        .select('chunk_id')
+        .delete()
         .eq('workspace_id', WORKSPACE_ID)
-        .eq('domain', domain);
+        .eq('domain', domain)
+        .in('chunk_id', diff.staleChunkIds);
       if (error) throw error;
-      return (data || []) as Array<{ chunk_id: string }>;
     });
+  }
 
-    const keepIds = new Set(chunks.map((_, idx) => `chunk_${String(idx).padStart(4, '0')}`));
-    const staleIds = existing
-      .map((r) => String(r.chunk_id))
-      .filter((id) => !keepIds.has(id));
-
-    if (staleIds.length > 0) {
-      await runSupabaseOp(`Hết thời gian xóa phân mảnh cũ (${domain}) trên Supabase.`, async () => {
-        const { error } = await client
-          .from('vtp_domain_chunks')
-          .delete()
-          .eq('workspace_id', WORKSPACE_ID)
-          .eq('domain', domain)
-          .in('chunk_id', staleIds);
-        if (error) throw error;
-      });
+  if (options?.onSyncedDigests) {
+    const nextDigestMap = new Map<string, string>();
+    for (let i = 0; i < chunkIds.length; i++) {
+      nextDigestMap.set(chunkIds[i], chunkDigests[i]);
     }
+    options.onSyncedDigests(nextDigestMap);
   }
 
   return chunks.length;
@@ -1265,8 +1450,38 @@ async function pushReceiptsDomain(
         });
 
         if (!headerOnlySet.has(code)) {
-          if (itemChunks.length > 0) {
-            const chunkRows = itemChunks.map((chunkItems, idx) => {
+          const prevChunks = existingChunkCountByCode.get(code);
+          const itemChunkDigests = itemChunks.map((ch) => computeItemsChunkDigest(ch));
+
+          let dirtyIndices = itemChunks.map((_, idx) => idx);
+          let shouldDeleteStale = prevChunks === undefined || prevChunks > itemChunks.length;
+
+          if (prevChunks !== undefined && prevChunks > 0 && itemChunks.length > 0) {
+            const existingChunkRows = await runSupabaseOp(
+              `Hết thời gian kiểm tra phân mảnh phiếu ${code} trên Supabase.`,
+              async () => {
+                const { data, error } = await client
+                  .from('vtp_receipt_item_chunks')
+                  .select('chunk_index, digest')
+                  .eq('workspace_id', WORKSPACE_ID)
+                  .eq('kind', kind)
+                  .eq('doc_id', docId)
+                  .order('chunk_index', { ascending: true });
+                if (error) throw error;
+                return (data || []) as Array<{ chunk_index: number; digest?: string | null }>;
+              }
+            );
+            const chunkDiff = diffReceiptChunkIndicesForUpload({
+              chunkDigests: itemChunkDigests,
+              existingRows: existingChunkRows
+            });
+            dirtyIndices = chunkDiff.dirtyIndices;
+            shouldDeleteStale = chunkDiff.maxExistingChunkIndex >= itemChunks.length;
+          }
+
+          if (dirtyIndices.length > 0) {
+            const chunkRows = dirtyIndices.map((idx) => {
+              const chunkItems = itemChunks[idx];
               if (transferTracker.isActive()) {
                 transferTracker.recordUpload(estimateCompactPayloadBytes(chunkItems));
               }
@@ -1276,7 +1491,7 @@ async function pushReceiptsDomain(
                 doc_id: docId,
                 chunk_index: idx,
                 items: chunkItems,
-                digest: `${chunkItems.length}`,
+                digest: itemChunkDigests[idx],
                 updated_by_uid: userUid,
                 updated_at: nowIso
               };
@@ -1293,9 +1508,7 @@ async function pushReceiptsDomain(
               });
             }
           }
-          // Only delete stale chunks when previous chunk count is unknown or shrank
-          const prevChunks = existingChunkCountByCode.get(code);
-          if (prevChunks === undefined || prevChunks > itemChunks.length) {
+          if (shouldDeleteStale) {
             await runSupabaseOp(`Hết thời gian dọn phân mảnh cũ của phiếu ${code}.`, async () => {
               const { error: delErr } = await client
                 .from('vtp_receipt_item_chunks')
@@ -2396,9 +2609,13 @@ export const SupabaseSyncService = {
         const effectivePullOutbound =
           plan.pullOutbound ||
           (forceRefresh && (Number(wsManifest.outbound_index_chunk_count) || 0) > 0);
+        const remoteMaterialsCount = Number(wsManifest.materials_count) || 0;
         const effectivePullMaterials =
           plan.pullMaterials ||
-          (forceRefresh && (Number(wsManifest.materials_chunk_count) || 0) > 0);
+          (forceRefresh &&
+            (Number(wsManifest.materials_chunk_count) || 0) > 0 &&
+            (localMats.length !== remoteMaterialsCount ||
+              wsManifest.materials_digest !== localDigests.materials));
         const effectivePullMgmer =
           forceRefresh || isManual || plan.pullInbound || plan.pullOutbound;
 
@@ -2469,28 +2686,33 @@ export const SupabaseSyncService = {
         }
         if (effectivePullMaterials) {
           pullTasks.push(async () => {
-            const remoteMats = await fetchDomainChunks<MaterialItem>('materials');
-            if (remoteMats.length > 0) {
-              const authoritativeCodes = new Set<string>();
-              for (const m of remoteMats) {
-                const key = normKey(m.code || m.id);
-                if (key) authoritativeCodes.add(key);
-              }
-              const { allowPrune, protectedCodes } = computeProtectedLocalCodes(
-                Boolean(outboxAtStart.materials),
-                outboxAtStart.materialCodes
-              );
-              return StorageService.applyRemoteMaterials(
-                remoteMats,
-                StorageService.getTombstones().materials,
-                {
-                  authoritativeCodes,
-                  protectedCodes,
-                  pruneMissingAuthoritative: allowPrune
-                }
-              );
+            const fetched = await fetchMaterialsChunksIncremental(
+              localMats.length,
+              remoteMaterialsCount
+            );
+            if (fetched.mode === 'skip' || fetched.items.length === 0) {
+              return false;
             }
-            return false;
+            const authoritativeCodes = new Set<string>();
+            for (const m of fetched.items) {
+              const key = normKey(m.code || m.id);
+              if (key) authoritativeCodes.add(key);
+            }
+            const { allowPrune, protectedCodes } = computeProtectedLocalCodes(
+              Boolean(outboxAtStart.materials),
+              outboxAtStart.materialCodes
+            );
+            return StorageService.applyRemoteMaterials(
+              fetched.items,
+              StorageService.getTombstones().materials,
+              fetched.mode === 'full'
+                ? {
+                    authoritativeCodes,
+                    protectedCodes,
+                    pruneMissingAuthoritative: allowPrune
+                  }
+                : undefined
+            );
           });
         }
         if (effectivePullMgmer) {
@@ -2637,13 +2859,34 @@ export const SupabaseSyncService = {
           }
         }
 
-        if (plan.pushMaterials || (mergedMats.length > 0 && materialsChunkCount === 0)) {
+        const needPushMaterials =
+          (plan.pushMaterials && nextDigests.materials !== wsManifest.materials_digest) ||
+          (mergedMats.length > 0 && materialsChunkCount === 0);
+        if (needPushMaterials) {
+          const stableMaterials = buildStableMaterialChunks({
+            items: mergedMats,
+            getCode: (m) => m.code || m.id,
+            prevChunkIndexByCode: materialChunkIndexByCode,
+            maxItemsPerChunk: DOMAIN_CHUNK_SIZE,
+            maxBytesPerChunk: 500_000,
+            existingCloudChunkCount: materialsChunkCount
+          });
           materialsChunkCount = await writeDomainChunks(
             'materials',
             mergedMats,
             user.uid,
             DOMAIN_CHUNK_SIZE,
-            materialsChunkCount
+            materialsChunkCount,
+            {
+              preChunked: {
+                chunks: stableMaterials.chunks,
+                chunkDigests: stableMaterials.chunkDigests
+              },
+              onSyncedDigests: (nextDigestMap) => {
+                materialChunkIndexByCode = stableMaterials.nextChunkIndexByCode;
+                writeMaterialsChunkDigestCache(nextDigestMap);
+              }
+            }
           );
           pushedDomains.materials = true;
           pushedChanges = true;

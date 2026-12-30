@@ -26,7 +26,11 @@ import {
   buildCommittedMetaDigestParts,
   areTombstoneMapsEqual,
   clearTombstoneKeys,
-  mergeUsersAuthoritativePreservingEmails
+  mergeUsersAuthoritativePreservingEmails,
+  isRealChunkDigest,
+  diffDomainChunksForUpload,
+  diffReceiptChunkIndicesForUpload,
+  diffRemoteChunksToDownload
 } from './supabaseSyncHelpers';
 
 test('normalizeSupabaseConfig validates real URLs and rejects empty or placeholder values', () => {
@@ -490,4 +494,101 @@ test('mergeUsersAuthoritativePreservingEmails replaces deleted users, restores e
   assert.equal(unchanged.changed, false);
   assert.equal(unchanged.list.length, 3);
 });
+
+test('mergeReceiptIndexEntriesPreservingCloud preserves existing cloud ordering and appends new codes', () => {
+  const existing = [
+    { code: 'PNK-1', id: '1', appUpdatedAt: 100, digest: 'd1' },
+    { code: 'PNK-2', id: '2', appUpdatedAt: 100, digest: 'd2' },
+    { code: 'PNK-3', id: '3', appUpdatedAt: 100, digest: 'd3' }
+  ];
+  const local = [
+    { code: 'PNK-NEW', id: '4', appUpdatedAt: 200, digest: 'd4' },
+    { code: 'PNK-2', id: '2', appUpdatedAt: 200, digest: 'd2-edited' },
+    { code: 'PNK-1', id: '1', appUpdatedAt: 100, digest: 'd1' },
+    { code: 'PNK-3', id: '3', appUpdatedAt: 100, digest: 'd3' }
+  ];
+  const merged = mergeReceiptIndexEntriesPreservingCloud(existing, local);
+  assert.deepEqual(
+    merged.map((e) => e.code),
+    ['PNK-1', 'PNK-2', 'PNK-3', 'PNK-NEW']
+  );
+  assert.equal(merged[1].digest, 'd2-edited');
+});
+
+test('chunk digest diff helpers only upload or download changed chunks and skip unchanged ones', () => {
+  assert.equal(isRealChunkDigest('200'), false);
+  assert.equal(isRealChunkDigest(''), false);
+  assert.equal(isRealChunkDigest('200.1a2b3c.4d5e6f'), true);
+
+  const uploadDiff = diffDomainChunksForUpload({
+    chunkIds: ['chunk_0000', 'chunk_0001', 'chunk_0002'],
+    chunkDigests: ['200.aaa.bbb', '200.ccc.new', '5.eee.fff'],
+    existingRows: [
+      { chunk_id: 'chunk_0000', digest: '200.aaa.bbb' },
+      { chunk_id: 'chunk_0001', digest: '200.ccc.old' },
+      { chunk_id: 'chunk_0002', digest: '5.eee.fff' },
+      { chunk_id: 'chunk_0003', digest: '1.old.del' }
+    ]
+  });
+  assert.deepEqual(uploadDiff.dirtyIndices, [1]);
+  assert.deepEqual(uploadDiff.staleChunkIds, ['chunk_0003']);
+  assert.equal(uploadDiff.allUnchanged, false);
+
+  const uploadNoop = diffDomainChunksForUpload({
+    chunkIds: ['chunk_0000'],
+    chunkDigests: ['200.aaa.bbb'],
+    existingRows: [{ chunk_id: 'chunk_0000', digest: '200.aaa.bbb' }]
+  });
+  assert.equal(uploadNoop.allUnchanged, true);
+
+  const receiptDiff = diffReceiptChunkIndicesForUpload({
+    chunkDigests: ['500.a1.b1', '500.a2.new', '12.a3.b3'],
+    existingRows: [
+      { chunk_index: 0, digest: '500.a1.b1' },
+      { chunk_index: 1, digest: '500.a2.old' },
+      { chunk_index: 2, digest: '12.a3.b3' }
+    ]
+  });
+  assert.deepEqual(receiptDiff.dirtyIndices, [1]);
+  assert.equal(receiptDiff.allUnchanged, false);
+
+  const dlSkip = diffRemoteChunksToDownload({
+    remoteRows: [
+      { chunk_id: 'chunk_0000', digest: '200.aaa.bbb' },
+      { chunk_id: 'chunk_0001', digest: '50.ccc.ddd' }
+    ],
+    cachedDigestByChunkId: new Map([
+      ['chunk_0000', '200.aaa.bbb'],
+      ['chunk_0001', '50.ccc.ddd']
+    ])
+  });
+  assert.equal(dlSkip.mode, 'skip');
+  assert.deepEqual(dlSkip.dirtyChunkIds, []);
+
+  const dlDelta = diffRemoteChunksToDownload({
+    remoteRows: [
+      { chunk_id: 'chunk_0000', digest: '200.aaa.bbb' },
+      { chunk_id: 'chunk_0001', digest: '50.ccc.new' }
+    ],
+    cachedDigestByChunkId: new Map([
+      ['chunk_0000', '200.aaa.bbb'],
+      ['chunk_0001', '50.ccc.old']
+    ])
+  });
+  assert.equal(dlDelta.mode, 'delta');
+  assert.deepEqual(dlDelta.dirtyChunkIds, ['chunk_0001']);
+
+  const dlLegacyFull = diffRemoteChunksToDownload({
+    remoteRows: [
+      { chunk_id: 'chunk_0000', digest: '200' },
+      { chunk_id: 'chunk_0001', digest: '50.ccc.ddd' }
+    ],
+    cachedDigestByChunkId: new Map([
+      ['chunk_0000', '200.aaa.bbb'],
+      ['chunk_0001', '50.ccc.ddd']
+    ])
+  });
+  assert.equal(dlLegacyFull.mode, 'full');
+});
+
 

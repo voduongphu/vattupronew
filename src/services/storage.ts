@@ -48,8 +48,9 @@ import {
   buildInboundItemExtraSearch,
   buildInboundReceiptSearchHeader,
   buildMaterialCatalogExtraSearch,
+  isCodeLikeSearchTerms,
   matchesDrawingNoFilter,
-  matchesInventoryStockSearch
+  matchInventoryStockSearchTier
 } from '../utils/inventoryStockSearch';
 import {
   cleanupLegacyInboundReceipts,
@@ -1926,7 +1927,9 @@ export function applyStockAttributeFilters(
     return baseRecords;
   }
 
-  const result: InventoryStockRecord[] = [];
+  const directResult: InventoryStockRecord[] = [];
+  const extraResult: InventoryStockRecord[] = [];
+  const preferDirect = searchTerms ? isCodeLikeSearchTerms(searchTerms) : false;
   const chunkHitCache = searchTerms ? new Map<string, boolean>() : undefined;
   for (let i = 0; i < baseRecords.length; i++) {
     const r = baseRecords[i];
@@ -1941,11 +1944,23 @@ export function applyStockAttributeFilters(
     if (catQ && !getCachedCleanLower(r.category).includes(catQ)) continue;
     if (dwgQ && !matchesDrawingNoFilter(r, dwgQ)) continue;
     if (locQ && !getCachedCleanLower(r.storageLocation).includes(locQ)) continue;
-    if (searchTerms && !matchesInventoryStockSearch(r, searchTerms, chunkHitCache)) continue;
-    result.push(r);
+    if (searchTerms) {
+      const tier = matchInventoryStockSearchTier(r, searchTerms, chunkHitCache);
+      if (tier === 0) continue;
+      if (tier === 1) {
+        directResult.push(r);
+      } else if (!preferDirect || directResult.length === 0) {
+        extraResult.push(r);
+      }
+      continue;
+    }
+    directResult.push(r);
   }
 
-  return result;
+  if (preferDirect && directResult.length > 0) {
+    return directResult;
+  }
+  return extraResult.length === 0 ? directResult : directResult.concat(extraResult);
 }
 
 export const StorageService = {

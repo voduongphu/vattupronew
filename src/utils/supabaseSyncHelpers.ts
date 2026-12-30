@@ -603,22 +603,33 @@ export function mergeReceiptIndexEntriesPreservingCloud<
   localEntries: readonly T[],
   tombstoneBucket?: Record<string, number>
 ): T[] {
-  const byCode = new Map<string, T>();
+  const localByCode = new Map<string, T>();
   for (let i = 0; i < localEntries.length; i++) {
     const entry = localEntries[i];
     const code = normalizeCodeToken(entry?.code);
     if (!code) continue;
-    byCode.set(code, entry);
+    localByCode.set(code, entry);
   }
 
+  const ordered: T[] = [];
+  const emittedCodes = new Set<string>();
+
+  // Giữ nguyên thứ tự các mã đã có trên Cloud để thêm/sửa 1 phiếu không làm dịch chuyển toàn bộ các chunk chỉ mục phía sau
   for (let i = 0; i < existingIndex.length; i++) {
-    const entry = existingIndex[i];
-    const code = normalizeCodeToken(entry?.code);
-    if (!code || byCode.has(code)) continue;
+    const remoteEntry = existingIndex[i];
+    const code = normalizeCodeToken(remoteEntry?.code);
+    if (!code || emittedCodes.has(code)) continue;
+
+    const localEntry = localByCode.get(code);
+    if (localEntry) {
+      ordered.push(localEntry);
+      emittedCodes.add(code);
+      continue;
+    }
 
     if (tombstoneBucket) {
-      const recTs = Number(entry.appUpdatedAt) || 0;
-      const keys = [code, entry.code, entry.id || ''];
+      const recTs = Number(remoteEntry.appUpdatedAt) || 0;
+      const keys = [code, remoteEntry.code, remoteEntry.id || ''];
       let isDeleted = false;
       for (let k = 0; k < keys.length; k++) {
         const key = keys[k];
@@ -632,10 +643,20 @@ export function mergeReceiptIndexEntriesPreservingCloud<
       if (isDeleted) continue;
     }
 
-    byCode.set(code, entry);
+    ordered.push(remoteEntry);
+    emittedCodes.add(code);
   }
 
-  return Array.from(byCode.values());
+  // Chỉ nối thêm các mã mới ở cuối mảng
+  for (let i = 0; i < localEntries.length; i++) {
+    const entry = localEntries[i];
+    const code = normalizeCodeToken(entry?.code);
+    if (!code || emittedCodes.has(code)) continue;
+    ordered.push(entry);
+    emittedCodes.add(code);
+  }
+
+  return ordered;
 }
 
 export function shouldCommitWorkspaceManifest(params: {
@@ -802,3 +823,151 @@ export function mergeUsersAuthoritativePreservingEmails<
 
   return { list: next, changed };
 }
+
+const REAL_CHUNK_DIGEST_REGEX = /^\d+\.[0-9a-z]+\.[0-9a-z]+$/;
+
+export function isRealChunkDigest(digest?: string | null): boolean {
+  if (!digest || typeof digest !== 'string') return false;
+  return REAL_CHUNK_DIGEST_REGEX.test(digest.trim());
+}
+
+export interface ExistingDomainChunkDigestRow {
+  chunk_id: string;
+  digest?: string | null;
+}
+
+export function diffDomainChunksForUpload(params: {
+  chunkIds: readonly string[];
+  chunkDigests: readonly string[];
+  existingRows: readonly ExistingDomainChunkDigestRow[];
+}): {
+  dirtyIndices: number[];
+  staleChunkIds: string[];
+  allUnchanged: boolean;
+} {
+  const { chunkIds, chunkDigests, existingRows } = params;
+  const existingDigestById = new Map<string, string>();
+  for (let i = 0; i < existingRows.length; i++) {
+    const row = existingRows[i];
+    const id = String(row?.chunk_id || '').trim();
+    if (!id) continue;
+    existingDigestById.set(id, String(row.digest || '').trim());
+  }
+
+  const keepIds = new Set<string>();
+  const dirtyIndices: number[] = [];
+  for (let i = 0; i < chunkIds.length; i++) {
+    const id = String(chunkIds[i] || '').trim();
+    const nextDigest = String(chunkDigests[i] || '').trim();
+    if (!id) continue;
+    keepIds.add(id);
+    const prevDigest = existingDigestById.get(id);
+    if (!prevDigest || prevDigest !== nextDigest) {
+      dirtyIndices.push(i);
+    }
+  }
+
+  const staleChunkIds: string[] = [];
+  existingDigestById.forEach((_, id) => {
+    if (!keepIds.has(id)) {
+      staleChunkIds.push(id);
+    }
+  });
+
+  return {
+    dirtyIndices,
+    staleChunkIds,
+    allUnchanged: dirtyIndices.length === 0 && staleChunkIds.length === 0
+  };
+}
+
+export function diffReceiptChunkIndicesForUpload(params: {
+  chunkDigests: readonly string[];
+  existingRows: ReadonlyArray<{ chunk_index: number; digest?: string | null }>;
+}): {
+  dirtyIndices: number[];
+  maxExistingChunkIndex: number;
+  allUnchanged: boolean;
+} {
+  const { chunkDigests, existingRows } = params;
+  const existingDigestByIdx = new Map<number, string>();
+  let maxExistingChunkIndex = -1;
+  for (let i = 0; i < existingRows.length; i++) {
+    const row = existingRows[i];
+    const idx = Number(row?.chunk_index);
+    if (!Number.isInteger(idx) || idx < 0) continue;
+    if (idx > maxExistingChunkIndex) maxExistingChunkIndex = idx;
+    existingDigestByIdx.set(idx, String(row.digest || '').trim());
+  }
+
+  const dirtyIndices: number[] = [];
+  for (let i = 0; i < chunkDigests.length; i++) {
+    const nextDigest = String(chunkDigests[i] || '').trim();
+    const prevDigest = existingDigestByIdx.get(i);
+    if (!prevDigest || prevDigest !== nextDigest) {
+      dirtyIndices.push(i);
+    }
+  }
+
+  const hasStale = maxExistingChunkIndex >= chunkDigests.length;
+  return {
+    dirtyIndices,
+    maxExistingChunkIndex,
+    allUnchanged: dirtyIndices.length === 0 && !hasStale
+  };
+}
+
+export function diffRemoteChunksToDownload(params: {
+  remoteRows: readonly ExistingDomainChunkDigestRow[];
+  cachedDigestByChunkId: ReadonlyMap<string, string>;
+}): {
+  mode: 'skip' | 'delta' | 'full';
+  dirtyChunkIds: string[];
+} {
+  const { remoteRows, cachedDigestByChunkId } = params;
+  if (remoteRows.length === 0) {
+    return { mode: 'skip', dirtyChunkIds: [] };
+  }
+  if (cachedDigestByChunkId.size === 0) {
+    return { mode: 'full', dirtyChunkIds: remoteRows.map((r) => String(r.chunk_id)) };
+  }
+
+  const remoteIdSet = new Set<string>();
+  const dirtyChunkIds: string[] = [];
+  let hasLegacyDigest = false;
+
+  for (let i = 0; i < remoteRows.length; i++) {
+    const row = remoteRows[i];
+    const id = String(row?.chunk_id || '').trim();
+    if (!id) continue;
+    remoteIdSet.add(id);
+    const remoteDigest = String(row.digest || '').trim();
+    if (!isRealChunkDigest(remoteDigest)) {
+      hasLegacyDigest = true;
+      dirtyChunkIds.push(id);
+      continue;
+    }
+    const localDigest = cachedDigestByChunkId.get(id);
+    if (!localDigest || localDigest !== remoteDigest) {
+      dirtyChunkIds.push(id);
+    }
+  }
+
+  // Nếu có chunk bị xóa trên Cloud so với cache cục bộ -> tải đầy đủ để prune chính xác
+  for (const cachedId of cachedDigestByChunkId.keys()) {
+    if (!remoteIdSet.has(cachedId)) {
+      return { mode: 'full', dirtyChunkIds: remoteRows.map((r) => String(r.chunk_id)) };
+    }
+  }
+
+  if (dirtyChunkIds.length === 0) {
+    return { mode: 'skip', dirtyChunkIds: [] };
+  }
+
+  if (hasLegacyDigest || dirtyChunkIds.length >= remoteRows.length) {
+    return { mode: 'full', dirtyChunkIds: remoteRows.map((r) => String(r.chunk_id)) };
+  }
+
+  return { mode: 'delta', dirtyChunkIds };
+}
+

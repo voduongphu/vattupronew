@@ -97,13 +97,11 @@ export function buildInboundItemExtraSearch(item: InboundItemDetail): string {
  */
 export function buildMaterialCatalogExtraSearch(mat?: MaterialItem | null): string {
   if (!mat) return '';
+  // Không nhúng packageNo/packingListNo/shipment/notes từ danh mục vật tư dùng chung
+  // để tránh một mã vật tư xuất hiện ở nhiều kiện làm lây nhiễm kết quả tìm kiếm giữa các kiện khác nhau.
   return joinUniqueMeaningful([
     mat.drawingNo,
     mat.specification,
-    mat.notes,
-    mat.packageNo,
-    mat.packingListNo,
-    mat.shipment,
     mat.category,
     mat.manufacturer,
     mat.supplier
@@ -257,12 +255,25 @@ export function indexInventoryStockRecord(
 }
 
 /**
- * Tạo hàm kiểm tra khớp nhanh cho 1 truy vấn tìm kiếm duy nhất.
- * Lưu cache kết quả theo từng chuỗi extraSearchChunks dùng chung (mỗi phiếu nhập chỉ quét 1 lần thay vì lặp lại 500–5.000 lần).
+ * Nhận diện truy vấn dạng mã cụ thể (VD: LP1-TNH-015-04, PKG-01/10, DWG-PID-101, PNK26-0001)
+ * để ưu tiên khớp trực tiếp trên thuộc tính riêng của từng dòng tồn kho trước khi rơi về thông tin phiếu nhập dùng chung.
  */
-export function createInventoryStockMatcher(
+export function isCodeLikeSearchTerms(terms: NormalizedSearchTerms | null): boolean {
+  if (!terms || !terms.code) return false;
+  if (/\s/.test(terms.code)) return false;
+  if (!/\d/.test(terms.code)) return false;
+  return /[-/_.]/.test(terms.code);
+}
+
+/**
+ * Tạo hàm kiểm tra khớp phân tầng:
+ * - 0: không khớp
+ * - 1: khớp trực tiếp trên thuộc tính của chính dòng tồn kho (mã/tên VT, số kiện, bản vẽ, PL, shipment, vị trí...)
+ * - 2: chỉ khớp qua chuỗi phụ dùng chung (header/ghi chú phiếu nhập, thông tin bổ sung...)
+ */
+export function createInventoryStockTieredMatcher(
   terms: NormalizedSearchTerms
-): (item: IndexedInventoryStockItem) => boolean {
+): (item: IndexedInventoryStockItem) => 0 | 1 | 2 {
   const raw = terms.raw;
   const code = terms.code;
   const folded = terms.folded;
@@ -270,13 +281,13 @@ export function createInventoryStockMatcher(
   const hasDistinctFolded = folded !== '' && folded !== raw && folded !== code;
   const chunkHitCache = new Map<string, boolean>();
 
-  return (item: IndexedInventoryStockItem): boolean => {
-    if (item.directNorm.includes(raw)) return true;
-    if (item.directCode !== item.directNorm && item.directCode.includes(code)) return true;
-    if (hasDistinctCode && item.directCode.includes(code)) return true;
+  return (item: IndexedInventoryStockItem): 0 | 1 | 2 => {
+    if (item.directNorm.includes(raw)) return 1;
+    if (item.directCode !== item.directNorm && item.directCode.includes(code)) return 1;
+    if (hasDistinctCode && item.directCode.includes(code)) return 1;
     if (folded) {
       if (item.directFolded !== item.directNorm || hasDistinctFolded) {
-        if (item.directFolded.includes(folded)) return true;
+        if (item.directFolded.includes(folded)) return 1;
       }
     }
 
@@ -289,24 +300,57 @@ export function createInventoryStockMatcher(
           hit = matchesSearchField(chunk, terms);
           chunkHitCache.set(chunk, hit);
         }
-        if (hit) return true;
+        if (hit) return 2;
       }
     }
-    return false;
+    return 0;
   };
 }
 
-export function matchesInventoryStockSearch(
+export function createInventoryStockMatcher(
+  terms: NormalizedSearchTerms
+): (item: IndexedInventoryStockItem) => boolean {
+  const matchTier = createInventoryStockTieredMatcher(terms);
+  return (item: IndexedInventoryStockItem): boolean => matchTier(item) > 0;
+}
+
+export function filterIndexedInventoryStockBySearch(
+  entries: readonly IndexedInventoryStockItem[],
+  terms: NormalizedSearchTerms | null
+): IndexedInventoryStockItem[] {
+  if (!terms) return [...entries];
+  const matchTier = createInventoryStockTieredMatcher(terms);
+  const preferDirect = isCodeLikeSearchTerms(terms);
+  const directHits: IndexedInventoryStockItem[] = [];
+  const extraHits: IndexedInventoryStockItem[] = [];
+
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    const tier = matchTier(entry);
+    if (tier === 1) {
+      directHits.push(entry);
+    } else if (tier === 2 && (!preferDirect || directHits.length === 0)) {
+      extraHits.push(entry);
+    }
+  }
+
+  if (preferDirect && directHits.length > 0) {
+    return directHits;
+  }
+  return extraHits.length === 0 ? directHits : directHits.concat(extraHits);
+}
+
+export function matchInventoryStockSearchTier(
   record: InventoryStockRecord,
   terms: NormalizedSearchTerms | null,
   chunkHitCache?: Map<string, boolean>
-): boolean {
-  if (!terms) return true;
+): 0 | 1 | 2 {
+  if (!terms) return 1;
   const blob = buildDirectSearchBlob(record);
-  if (blob.norm.includes(terms.raw)) return true;
-  if (blob.code !== blob.norm && blob.code.includes(terms.code)) return true;
-  if (terms.code !== terms.raw && blob.code.includes(terms.code)) return true;
-  if (terms.folded && blob.folded.includes(terms.folded)) return true;
+  if (blob.norm.includes(terms.raw)) return 1;
+  if (blob.code !== blob.norm && blob.code.includes(terms.code)) return 1;
+  if (terms.code !== terms.raw && blob.code.includes(terms.code)) return 1;
+  if (terms.folded && blob.folded.includes(terms.folded)) return 1;
 
   const chunks = record.extraSearchChunks;
   if (chunks) {
@@ -318,12 +362,20 @@ export function matchesInventoryStockSearch(
           hit = matchesSearchField(chunk, terms);
           chunkHitCache.set(chunk, hit);
         }
-        if (hit) return true;
+        if (hit) return 2;
       } else if (matchesSearchField(chunk, terms)) {
-        return true;
+        return 2;
       }
     }
   }
 
-  return false;
+  return 0;
+}
+
+export function matchesInventoryStockSearch(
+  record: InventoryStockRecord,
+  terms: NormalizedSearchTerms | null,
+  chunkHitCache?: Map<string, boolean>
+): boolean {
+  return matchInventoryStockSearchTier(record, terms, chunkHitCache) > 0;
 }

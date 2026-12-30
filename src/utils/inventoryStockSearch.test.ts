@@ -8,9 +8,12 @@ import {
 } from '../services/storage.ts';
 import { buildNormalizedSearchTerms } from './additiveMerge.ts';
 import {
+  buildMaterialCatalogExtraSearch,
   createInventoryStockMatcher,
+  filterIndexedInventoryStockBySearch,
   getDisplayDrawingText,
   indexInventoryStockRecord,
+  isCodeLikeSearchTerms,
   matchesInventoryStockSearch
 } from './inventoryStockSearch.ts';
 
@@ -327,5 +330,101 @@ describe('inventoryStockSearch', () => {
     assert.ok(missTerms);
     const missMatcher = createInventoryStockMatcher(missTerms);
     assert.equal(indexed.filter((entry) => missMatcher(entry)).length, 0);
+  });
+
+  it('does not return unrelated package LP1-TNH-015-01 when searching LP1-TNH-015-04 even with shared receipt notes or shared material code', () => {
+    const sharedReceiptInbounds: InboundReceipt[] = [
+      {
+        id: 'in-lp1',
+        receiptCode: 'PNK26-0150',
+        receiptDate: '2026-04-10',
+        warehouseId: 'wh-1',
+        warehouseName: 'Kho Long Phú 1',
+        supplier: 'PetroSteel VN',
+        shipment: 'SHP-TNH-01',
+        packingListNo: 'PL-TNH-015',
+        delivererName: 'Nguyễn Giao Hàng',
+        receiverName: 'Trần Thủ Kho',
+        notes: 'Lô kiện bao gồm LP1-TNH-015-01, LP1-TNH-015-02, LP1-TNH-015-04',
+        attachedDocs: 'PL-LP1-TNH-015-04',
+        createdAt: '2026-04-10T08:00:00Z',
+        createdBy: 'admin_lp',
+        totalQuantity: 20,
+        totalWeightKg: 400,
+        items: [
+          {
+            id: 'lp1-item-1',
+            materialCode: 'VT-SHARED-01',
+            materialName: 'Bu lông neo M24',
+            unit: 'Cái',
+            packingListNo: 'PL-TNH-015',
+            shipment: 'SHP-TNH-01',
+            packageNo: 'LP1-TNH-015-01',
+            packageName: 'Kiện gỗ số 01',
+            category: 'Phụ kiện',
+            drawingNo: 'DWG-TNH-015',
+            manufacturer: 'Posco',
+            supplier: 'PetroSteel VN',
+            quantity: 10,
+            weightKg: 200
+          },
+          {
+            id: 'lp1-item-4',
+            materialCode: 'VT-SHARED-01',
+            materialName: 'Bu lông neo M24',
+            unit: 'Cái',
+            packingListNo: 'PL-TNH-015',
+            shipment: 'SHP-TNH-01',
+            packageNo: 'LP1-TNH-015-04',
+            packageName: 'Kiện gỗ số 04',
+            category: 'Phụ kiện',
+            drawingNo: 'DWG-TNH-015',
+            manufacturer: 'Posco',
+            supplier: 'PetroSteel VN',
+            quantity: 10,
+            weightKg: 200
+          }
+        ]
+      }
+    ];
+
+    // Catalog helper must NOT leak packageNo/packingListNo/shipment/notes across packages
+    const matExtra = buildMaterialCatalogExtraSearch({
+      id: 'm1',
+      code: 'VT-SHARED-01',
+      name: 'Bu lông neo M24',
+      unit: 'Cái',
+      category: 'Phụ kiện',
+      packageNo: 'LP1-TNH-015-04',
+      packingListNo: 'PL-TNH-015-04',
+      shipment: 'SHP-LP1-04',
+      notes: 'Thuộc kiện LP1-TNH-015-04',
+      specification: 'M24x120'
+    });
+    assert.equal(matExtra.includes('LP1-TNH-015-04'), false);
+    assert.equal(matExtra.includes('M24x120'), true);
+
+    const perWh = buildAggregatedRecords(sharedReceiptInbounds, [], whMap);
+    const merged = mergeRecordsForInventoryReport(perWh);
+    const terms = buildNormalizedSearchTerms('LP1-TNH-015-04');
+    assert.ok(terms);
+    assert.equal(isCodeLikeSearchTerms(terms), true);
+
+    // Inventory report filter must return ONLY LP1-TNH-015-04
+    const reportHits = applyStockAttributeFilters(merged, { searchQuery: 'LP1-TNH-015-04' });
+    assert.equal(reportHits.length, 1);
+    assert.equal(reportHits[0].packageNo, 'LP1-TNH-015-04');
+
+    // Outbound picker filter must return ONLY LP1-TNH-015-04
+    const pickerHits = filterIndexedInventoryStockBySearch(
+      perWh.map((r) => indexInventoryStockRecord(r)),
+      terms
+    );
+    assert.equal(pickerHits.length, 1);
+    assert.equal(pickerHits[0].record.packageNo, 'LP1-TNH-015-04');
+
+    // Searching receipt code (0 direct hits) still falls back cleanly to receipt header
+    const rcpHits = applyStockAttributeFilters(merged, { searchQuery: 'PNK26-0150' });
+    assert.equal(rcpHits.length, 2);
   });
 });

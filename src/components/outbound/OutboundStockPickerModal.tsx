@@ -6,7 +6,7 @@ import { PaginationBar } from '../common/PaginationBar';
 import { SmoothInput } from '../common/SmoothInput';
 import { buildNormalizedSearchTerms } from '../../utils/additiveMerge';
 import {
-  createInventoryStockMatcher,
+  filterIndexedInventoryStockBySearch,
   getDisplayDrawingText,
   indexInventoryStockRecord,
   type IndexedInventoryStockItem
@@ -115,15 +115,7 @@ export const OutboundStockPickerModal = React.memo<OutboundStockPickerModalProps
       if (!isOpen) return [];
       const searchTerms = buildNormalizedSearchTerms(stockSearch);
       if (!searchTerms) return warehouseScopedStock;
-      const matches = createInventoryStockMatcher(searchTerms);
-      const out: IndexedInventoryStockItem[] = [];
-      for (let i = 0; i < warehouseScopedStock.length; i++) {
-        const entry = warehouseScopedStock[i];
-        if (matches(entry)) {
-          out.push(entry);
-        }
-      }
-      return out;
+      return filterIndexedInventoryStockBySearch(warehouseScopedStock, searchTerms);
     }, [isOpen, warehouseScopedStock, stockSearch]);
 
     const totalPages = Math.max(1, Math.ceil(filteredStockEntries.length / stockPageSize));

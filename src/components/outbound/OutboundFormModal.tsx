@@ -40,7 +40,8 @@ import {
 } from '../../utils/additiveMerge';
 import {
   getDisplayDrawingText,
-  matchesInventoryStockSearch
+  isCodeLikeSearchTerms,
+  matchInventoryStockSearchTier
 } from '../../utils/inventoryStockSearch';
 import { generateSequentialMaterialCode } from '../../utils/materialCodeGenerator';
 import { looksLikePycCode } from '../../utils/outboundVoucherRepair';
@@ -2489,8 +2490,11 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
         : StorageService.calculateInventoryRecords(
             isAdmin ? undefined : { allowedWarehouseIds }
           );
-    const positive: InventoryStockRecord[] = [];
-    const nonPositive: InventoryStockRecord[] = [];
+    const preferDirect = searchTerms ? isCodeLikeSearchTerms(searchTerms) : false;
+    const directPositive: InventoryStockRecord[] = [];
+    const directNonPositive: InventoryStockRecord[] = [];
+    const extraPositive: InventoryStockRecord[] = [];
+    const extraNonPositive: InventoryStockRecord[] = [];
     for (let i = 0; i < records.length; i++) {
       const st = records[i];
       if (!isAdmin && !isWarehouseAuthorized(st.warehouseId, st.warehouseName, warehouses, currentUser)) {
@@ -2499,17 +2503,31 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       if (selectedWarehouseId && st.warehouseId !== selectedWarehouseId) continue;
       const isOutOfStock = st.currentQuantity <= 0 && st.currentWeightKg <= 0;
       if (isOutOfStock && !searchTerms) continue;
-      const matched = !searchTerms || matchesInventoryStockSearch(st, searchTerms, chunkHitCache);
-      if (matched) {
+      const tier = searchTerms ? matchInventoryStockSearchTier(st, searchTerms, chunkHitCache) : 1;
+      if (tier === 0) continue;
+      if (tier === 1) {
         if (isOutOfStock) {
-          if (nonPositive.length < 10) nonPositive.push(st);
+          if (directNonPositive.length < 10) directNonPositive.push(st);
         } else {
-          positive.push(st);
-          if (positive.length >= 10) break;
+          if (directPositive.length < 10) directPositive.push(st);
+          if (directPositive.length >= 10) break;
+        }
+      } else if (!preferDirect || (directPositive.length === 0 && directNonPositive.length === 0)) {
+        if (isOutOfStock) {
+          if (extraNonPositive.length < 10) extraNonPositive.push(st);
+        } else if (extraPositive.length < 10) {
+          extraPositive.push(st);
         }
       }
     }
-    return positive.length >= 10 ? positive : positive.concat(nonPositive).slice(0, 10);
+    if (preferDirect && (directPositive.length > 0 || directNonPositive.length > 0)) {
+      return directPositive.length >= 10
+        ? directPositive
+        : directPositive.concat(directNonPositive).slice(0, 10);
+    }
+    const positive = directPositive.concat(extraPositive);
+    const nonPositive = directNonPositive.concat(extraNonPositive);
+    return positive.length >= 10 ? positive.slice(0, 10) : positive.concat(nonPositive).slice(0, 10);
   }, [isOpen, isQuickStockOpen, quickStockQuery, stockRecords, selectedWarehouseId, isAdmin, allowedWarehouseIds, warehouses, currentUser]);
 
   const quickStockAddedKeySet = useMemo(() => {
