@@ -638,12 +638,29 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
     isClosingAfterSaveRef.current = false;
     const syncLists = () => {
       if (isClosingAfterSaveRef.current) return;
-      setReceipts(StorageService.getInboundReceipts());
-      setWarehouses(StorageService.getWarehouses());
-      setMaterials(StorageService.getMaterials());
+      const nextReceipts = StorageService.getInboundReceipts();
+      const nextWarehouses = StorageService.getWarehouses();
+      const nextMaterials = StorageService.getMaterials();
+      setReceipts((prev) => (prev === nextReceipts ? prev : nextReceipts));
+      setWarehouses((prev) => (prev === nextWarehouses ? prev : nextWarehouses));
+      setMaterials((prev) => (prev === nextMaterials ? prev : nextMaterials));
     };
-    syncLists();
-    return StorageService.subscribe(syncLists);
+    // Khởi tạo đã thực hiện trong useLayoutEffect; chỉ lắng nghe thay đổi mới & chạy sync danh mục nền nếu dirty
+    const timer = window.setTimeout(() => {
+      if (isClosingAfterSaveRef.current) return;
+      const res = StorageService.syncMaterialsFromReceipts({
+        emitMutation: false,
+        onlyIfDirty: true
+      });
+      if (res.changed) {
+        syncLists();
+      }
+    }, 0);
+    const unsub = StorageService.subscribe(syncLists);
+    return () => {
+      window.clearTimeout(timer);
+      unsub();
+    };
   }, [isOpen]);
 
   useEffect(() => {
@@ -677,15 +694,14 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
   useLayoutEffect(() => {
     if (!isOpen) return;
 
-    StorageService.syncMaterialsFromReceipts();
     const mats = StorageService.getMaterials();
     const currentReceipts = StorageService.getInboundReceipts();
     const whList = StorageService.getWarehouses();
     const allowedWhList = getAuthorizedWarehouses(whList, currentUser);
 
-    setReceipts(currentReceipts);
-    setWarehouses(whList);
-    setMaterials(mats);
+    setReceipts((prev) => (prev === currentReceipts ? prev : currentReceipts));
+    setWarehouses((prev) => (prev === whList ? prev : whList));
+    setMaterials((prev) => (prev === mats ? prev : mats));
     autoCodedRowIdsRef.current.clear();
     setIsCatalogModalOpen(false);
     setCatalogTargetRowIdx(null);
@@ -947,15 +963,17 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
 
   const materialMap = useMemo(() => {
     const map = new Map<string, MaterialItem>();
+    if (!isOpen) return map;
     for (let i = 0; i < materials.length; i++) {
       const codeKey = normKey(materials[i].code);
       if (codeKey) map.set(codeKey, materials[i]);
     }
     return map;
-  }, [materials]);
+  }, [isOpen, materials]);
 
   const materialNameMap = useMemo(() => {
     const map = new Map<string, MaterialItem>();
+    if (!isOpen) return map;
     for (let i = 0; i < materials.length; i++) {
       const key = normalizeMaterialNameLookupKey(materials[i].name);
       if (key && !map.has(key)) {
@@ -963,7 +981,7 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
       }
     }
     return map;
-  }, [materials]);
+  }, [isOpen, materials]);
 
   const materialMapRef = useRef(materialMap);
   materialMapRef.current = materialMap;
@@ -1149,25 +1167,27 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
   };
 
   const availableCategories = useMemo(() => {
+    if (!isOpen) return [] as string[];
     const set = new Set<string>();
-    for (let i = 0; i < materials.length; i++) {
-      const c = (materials[i].category || '').trim();
+    const cachedOpts = StorageService.getInventoryFilterOptions();
+    for (let i = 0; i < cachedOpts.availableCategories.length; i++) {
+      const c = (cachedOpts.availableCategories[i] || '').trim();
       if (!isPlaceholderCategoryValue(c)) set.add(c);
     }
     for (let i = 0; i < receipts.length; i++) {
       const rCat = (receipts[i].category || '').trim();
       if (!isPlaceholderCategoryValue(rCat)) set.add(rCat);
-      const items = receipts[i].items || [];
-      for (let j = 0; j < items.length; j++) {
-        const c = (items[j]?.category || '').trim();
-        if (!isPlaceholderCategoryValue(c)) set.add(c);
-      }
+    }
+    // Chỉ bổ sung tối đa vài trăm hạng mục từ danh mục vật tư mà không quét hàng chục nghìn dòng chi tiết phiếu
+    for (let i = 0; i < materials.length && set.size < 200; i++) {
+      const c = (materials[i].category || '').trim();
+      if (!isPlaceholderCategoryValue(c)) set.add(c);
     }
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi')).slice(0, 200);
-  }, [materials, receipts]);
+  }, [isOpen, materials, receipts]);
 
   const logisticsSuggestions = useMemo(() => {
-    if (!isOpen) {
+    if (!isOpen || !showLogisticsFields) {
       return {
         suppliers: [] as string[],
         deliverers: [] as string[],
@@ -1187,33 +1207,32 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
     const vehiclesMap = new Map<string, string>();
 
     const addMeta = (target: Map<string, string>, raw: string | undefined | null) => {
+      if (target.size >= 200) return;
       const val = (raw || '').trim();
       if (isPlaceholderMetaValue(val)) return;
       const key = val.toLowerCase();
       if (!target.has(key)) target.set(key, val);
     };
 
-    const addLocations = (raw: string | undefined | null) => {
-      const text = (raw || '').trim();
-      if (!text) return;
-      const parts = text.split(/\s*\|\s*/);
-      for (let k = 0; k < parts.length; k++) {
-        const part = parts[k].trim();
-        if (isPlaceholderMetaValue(part)) continue;
-        const key = part.toLowerCase();
-        if (!locationsMap.has(key)) locationsMap.set(key, part);
-      }
-    };
-
-    for (let i = 0; i < materials.length; i++) {
-      const m = materials[i];
-      addMeta(suppliersMap, m.supplier);
-      addMeta(deliverersMap, m.supplier);
-      addMeta(manufacturersMap, m.manufacturer);
-      addMeta(packingListsMap, m.packingListNo);
-      addMeta(shipmentsMap, m.shipment);
+    const cachedOpts = StorageService.getInventoryFilterOptions();
+    for (let i = 0; i < cachedOpts.availableSuppliers.length; i++) {
+      addMeta(suppliersMap, cachedOpts.availableSuppliers[i]);
+      addMeta(deliverersMap, cachedOpts.availableSuppliers[i]);
+    }
+    for (let i = 0; i < cachedOpts.availableMakers.length; i++) {
+      addMeta(manufacturersMap, cachedOpts.availableMakers[i]);
+    }
+    for (let i = 0; i < cachedOpts.availableLocations.length; i++) {
+      addMeta(locationsMap, cachedOpts.availableLocations[i]);
+    }
+    for (let i = 0; i < cachedOpts.availablePLs.length; i++) {
+      addMeta(packingListsMap, cachedOpts.availablePLs[i]);
+    }
+    for (let i = 0; i < cachedOpts.availableShipments.length; i++) {
+      addMeta(shipmentsMap, cachedOpts.availableShipments[i]);
     }
 
+    // Chỉ quét header phiếu nhập (nhẹ, O(số phiếu)) thay vì quét toàn bộ 50.000+ dòng chi tiết phiếu
     for (let i = 0; i < receipts.length; i++) {
       const r = receipts[i];
       addMeta(suppliersMap, r.supplier);
@@ -1223,18 +1242,6 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
       addMeta(packingListsMap, r.packingListNo);
       addMeta(shipmentsMap, r.shipment);
       addMeta(vehiclesMap, r.driverVehicleNo);
-
-      const items = r.items || [];
-      for (let j = 0; j < items.length; j++) {
-        const it = items[j];
-        if (!it) continue;
-        addMeta(suppliersMap, it.supplier);
-        addMeta(deliverersMap, it.supplier);
-        addMeta(manufacturersMap, it.manufacturer);
-        addMeta(packingListsMap, it.packingListNo);
-        addMeta(shipmentsMap, it.shipment);
-        addLocations(it.storageLocation);
-      }
     }
 
     const toSortedList = (map: Map<string, string>) =>
@@ -1251,7 +1258,7 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
       shipments: toSortedList(shipmentsMap),
       vehicles: toSortedList(vehiclesMap)
     };
-  }, [isOpen, materials, receipts]);
+  }, [isOpen, showLogisticsFields, receipts]);
 
   const handleApplyStorageLocationToAll = () => {
     const loc = (liveHeaderRef.current.formStorageLocation ?? formStorageLocation).trim();

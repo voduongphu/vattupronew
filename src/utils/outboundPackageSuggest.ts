@@ -59,9 +59,14 @@ function hasUsablePackageNo(pkg?: string | null): boolean {
   return Boolean(trimmed && trimmed.toUpperCase() !== 'N/A');
 }
 
+const stockPackageIndexCache = new WeakMap<readonly InventoryStockRecord[], StockPackageIndex>();
+
 export function buildStockPackageIndex(
   stockRecords: readonly InventoryStockRecord[]
 ): StockPackageIndex {
+  const cached = stockPackageIndexCache.get(stockRecords);
+  if (cached) return cached;
+
   const allInStock: InventoryStockRecord[] = [];
   const byCode = new Map<string, InventoryStockRecord[]>();
   const byName = new Map<string, InventoryStockRecord[]>();
@@ -96,7 +101,11 @@ export function buildStockPackageIndex(
     }
   }
 
-  return { allInStock, byCode, byName };
+  const index: StockPackageIndex = { allInStock, byCode, byName };
+  if (stockRecords.length > 0) {
+    stockPackageIndexCache.set(stockRecords, index);
+  }
+  return index;
 }
 
 function collectRawMatchedStock(

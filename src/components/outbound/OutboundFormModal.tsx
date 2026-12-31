@@ -151,32 +151,48 @@ function computeRestoredStockRecords(
 ): InventoryStockRecord[] {
   const baseStock = StorageService.calculateInventoryRecords(
     isAdmin ? undefined : { allowedWarehouseIds }
-  ).map((r) => ({ ...r }));
+  );
 
-  // Khi Admin đang sửa một phiếu xuất cũ, cộng hoàn tạm thời số lượng/khối lượng của chính phiếu đó
-  // để mặt hàng đã xuất bởi phiếu này vẫn hiển thị đúng tồn kho khả dụng trước khi xuất
-  if (editingReceipt) {
-    const stockIndexMap = new Map<string, number>();
-    for (let i = 0; i < baseStock.length; i++) {
-      const s = baseStock[i];
-      const key = `${s.warehouseId}__${s.packingListNo}__${s.shipment}__${s.materialCode}__${s.materialName}__${s.packageNo}__${s.drawingNo}__${s.category}`;
-      stockIndexMap.set(key, i);
-    }
-    for (let j = 0; j < (editingReceipt.items || []).length; j++) {
-      const it = editingReceipt.items[j];
-      const key = `${editingReceipt.warehouseId}__${it.packingListNo || 'N/A'}__${it.shipment || 'N/A'}__${it.materialCode || 'N/A'}__${it.materialName || 'N/A'}__${it.packageNo || 'N/A'}__${it.drawingNo || 'N/A'}__${it.category || 'N/A'}`;
-      const idx = stockIndexMap.get(key);
-      if (idx !== undefined) {
-        baseStock[idx].currentQuantity = roundQty(
-          baseStock[idx].currentQuantity + roundQty(it.quantity)
-        );
-        baseStock[idx].currentWeightKg =
-          Math.round((baseStock[idx].currentWeightKg + (Number(it.weightKg) || 0)) * 100) / 100;
-      }
+  // Khi lập phiếu mới không cần sao chép mảng tồn kho (tránh clone hàng chục nghìn object gây khựng giao diện)
+  if (!editingReceipt || !editingReceipt.items || editingReceipt.items.length === 0) {
+    return baseStock;
+  }
+
+  // Khi Admin đang sửa một phiếu xuất cũ, chỉ sao chép duy nhất các dòng khớp với phiếu đó
+  const editItemKeys = new Map<string, { qty: number; weight: number }>();
+  for (let j = 0; j < editingReceipt.items.length; j++) {
+    const it = editingReceipt.items[j];
+    const key = `${editingReceipt.warehouseId}__${it.packingListNo || 'N/A'}__${it.shipment || 'N/A'}__${it.materialCode || 'N/A'}__${it.materialName || 'N/A'}__${it.packageNo || 'N/A'}__${it.drawingNo || 'N/A'}__${it.category || 'N/A'}`;
+    const prev = editItemKeys.get(key);
+    if (prev) {
+      prev.qty = roundQty(prev.qty + roundQty(it.quantity));
+      prev.weight = Math.round((prev.weight + (Number(it.weightKg) || 0)) * 100) / 100;
+    } else {
+      editItemKeys.set(key, {
+        qty: roundQty(it.quantity),
+        weight: Number(it.weightKg) || 0
+      });
     }
   }
 
-  return baseStock;
+  if (editItemKeys.size === 0) return baseStock;
+
+  let cloned: InventoryStockRecord[] | null = null;
+  for (let i = 0; i < baseStock.length; i++) {
+    const s = baseStock[i];
+    if (s.warehouseId !== editingReceipt.warehouseId) continue;
+    const key = `${s.warehouseId}__${s.packingListNo}__${s.shipment}__${s.materialCode}__${s.materialName}__${s.packageNo}__${s.drawingNo}__${s.category}`;
+    const restore = editItemKeys.get(key);
+    if (!restore) continue;
+    if (!cloned) cloned = baseStock.slice();
+    cloned[i] = {
+      ...s,
+      currentQuantity: roundQty(s.currentQuantity + restore.qty),
+      currentWeightKg: Math.round((s.currentWeightKg + restore.weight) * 100) / 100
+    };
+  }
+
+  return cloned || baseStock;
 }
 
 function isBlankCodeNamedRow(item: { materialCode?: string; materialName?: string }): boolean {
@@ -771,15 +787,18 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     const syncLists = () => {
       if (isClosingAfterSaveRef.current) return;
       const whList = StorageService.getWarehouses();
+      const nextReceipts = StorageService.getOutboundReceipts();
+      const nextMaterials = StorageService.getMaterials();
       const allowedWhIds = isAdmin
         ? undefined
         : getAuthorizedWarehouses(whList, currentUser).map((w) => w.id);
-      setReceipts(StorageService.getOutboundReceipts());
-      setWarehouses(whList);
-      setMaterials(StorageService.getMaterials());
-      setStockRecords(computeRestoredStockRecords(editingReceipt, isAdmin, allowedWhIds));
+      const nextStock = computeRestoredStockRecords(editingReceipt, isAdmin, allowedWhIds);
+      setReceipts((prev) => (prev === nextReceipts ? prev : nextReceipts));
+      setWarehouses((prev) => (prev === whList ? prev : whList));
+      setMaterials((prev) => (prev === nextMaterials ? prev : nextMaterials));
+      setStockRecords((prev) => (prev === nextStock ? prev : nextStock));
     };
-    syncLists();
+    // Dữ liệu ban đầu đã được nạp trong useLayoutEffect; chỉ lắng nghe thay đổi mới để tránh tính tồn kho 2 lần khi mở hộp thoại
     return StorageService.subscribe(syncLists);
   }, [isOpen, editingReceipt, isAdmin, currentUser, closePackageDropdown]);
 
@@ -819,9 +838,10 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     const allowedWhList = getAuthorizedWarehouses(whList, currentUser);
     const allowedWhIds = isAdmin ? undefined : allowedWhList.map((w) => w.id);
 
-    setReceipts(currentReceipts);
-    setWarehouses(whList);
-    setMaterials(StorageService.getMaterials());
+    const nextMats = StorageService.getMaterials();
+    setReceipts((prev) => (prev === currentReceipts ? prev : currentReceipts));
+    setWarehouses((prev) => (prev === whList ? prev : whList));
+    setMaterials((prev) => (prev === nextMats ? prev : nextMats));
     autoCodedRowIdsRef.current.clear();
     closePackageDropdown();
     setIsPickStockOpen(false);
@@ -887,7 +907,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     setIssueCode(rcp.issueCode || '');
     setIssueDate(initialDate);
     setSelectedWarehouseId(initialWhId);
-    setStockRecords(computeRestoredStockRecords(rcp, true));
+    setStockRecords(computeRestoredStockRecords(rcp, isAdmin, allowedWhIds));
 
     const initialCode = rcp.issueCode || '';
     const savedDept =
@@ -968,15 +988,17 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
 
   const materialMap = useMemo(() => {
     const map = new Map<string, MaterialItem>();
+    if (!isOpen) return map;
     for (let i = 0; i < materials.length; i++) {
       const codeKey = normKey(materials[i].code);
       if (codeKey) map.set(codeKey, materials[i]);
     }
     return map;
-  }, [materials]);
+  }, [isOpen, materials]);
 
   const materialNameMap = useMemo(() => {
     const map = new Map<string, MaterialItem>();
+    if (!isOpen) return map;
     for (let i = 0; i < materials.length; i++) {
       const key = normalizeMaterialNameLookupKey(materials[i].name);
       if (key && !map.has(key)) {
@@ -984,55 +1006,58 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       }
     }
     return map;
-  }, [materials]);
+  }, [isOpen, materials]);
 
   const { stockByCodeMap, stockByNameMap } = useMemo(() => {
     const byCode = new Map<string, InventoryStockRecord>();
     const byName = new Map<string, InventoryStockRecord>();
+    if (!isOpen) return { stockByCodeMap: byCode, stockByNameMap: byName };
 
-    const scoreStock = (st: InventoryStockRecord): number => {
-      let score = 0;
-      if (selectedWarehouseId && st.warehouseId === selectedWarehouseId) score += 4;
-      if (st.currentQuantity > 0) score += 2;
-      if (st.currentWeightKg > 0) score += 1;
-      return score;
-    };
+    const codeScoreMap = new Map<string, number>();
+    const nameScoreMap = new Map<string, number>();
 
     for (let i = 0; i < stockRecords.length; i++) {
       const st = stockRecords[i];
-      const nextScore = scoreStock(st);
+      let nextScore = 0;
+      if (selectedWarehouseId && st.warehouseId === selectedWarehouseId) nextScore += 4;
+      if (st.currentQuantity > 0) nextScore += 2;
+      if (st.currentWeightKg > 0) nextScore += 1;
 
       const codeKey = normKey(st.materialCode);
       if (codeKey) {
         const existing = byCode.get(codeKey);
+        const prevScore = existing ? codeScoreMap.get(codeKey) ?? -1 : -1;
         if (
           !existing ||
-          nextScore > scoreStock(existing) ||
-          (nextScore === scoreStock(existing) && st.currentQuantity > existing.currentQuantity)
+          nextScore > prevScore ||
+          (nextScore === prevScore && st.currentQuantity > existing.currentQuantity)
         ) {
           byCode.set(codeKey, st);
+          codeScoreMap.set(codeKey, nextScore);
         }
       }
 
       const nameKey = normalizeMaterialNameLookupKey(st.materialName);
       if (nameKey) {
         const existing = byName.get(nameKey);
+        const prevScore = existing ? nameScoreMap.get(nameKey) ?? -1 : -1;
         if (
           !existing ||
-          nextScore > scoreStock(existing) ||
-          (nextScore === scoreStock(existing) && st.currentQuantity > existing.currentQuantity)
+          nextScore > prevScore ||
+          (nextScore === prevScore && st.currentQuantity > existing.currentQuantity)
         ) {
           byName.set(nameKey, st);
+          nameScoreMap.set(nameKey, nextScore);
         }
       }
     }
 
     return { stockByCodeMap: byCode, stockByNameMap: byName };
-  }, [stockRecords, selectedWarehouseId]);
+  }, [isOpen, stockRecords, selectedWarehouseId]);
 
   const stockPackageIndex = useMemo(
-    () => buildStockPackageIndex(stockRecords),
-    [stockRecords]
+    () => (isOpen ? buildStockPackageIndex(stockRecords) : buildStockPackageIndex([])),
+    [isOpen, stockRecords]
   );
 
   const materialMapRef = useRef(materialMap);
@@ -1276,6 +1301,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
   };
 
   const availableCategories = useMemo(() => {
+    if (!isOpen) return [] as string[];
     const isPlaceholderCat = (raw?: string | null): boolean => {
       const s = (raw || '').trim().toLowerCase();
       return (
@@ -1291,25 +1317,23 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       );
     };
     const set = new Set<string>();
+    const cachedOpts = StorageService.getInventoryFilterOptions(
+      isAdmin ? undefined : allowedWarehouseIds
+    );
+    for (let i = 0; i < cachedOpts.availableCategories.length; i++) {
+      const c = (cachedOpts.availableCategories[i] || '').trim();
+      if (!isPlaceholderCat(c)) set.add(c);
+    }
     for (let i = 0; i < receipts.length; i++) {
       const rCat = (receipts[i].category || '').trim();
       if (!isPlaceholderCat(rCat)) set.add(rCat);
-      const items = receipts[i].items || [];
-      for (let j = 0; j < items.length; j++) {
-        const c = (items[j]?.category || '').trim();
-        if (!isPlaceholderCat(c)) set.add(c);
-      }
     }
-    for (let i = 0; i < materials.length; i++) {
+    for (let i = 0; i < materials.length && set.size < 200; i++) {
       const c = (materials[i].category || '').trim();
       if (!isPlaceholderCat(c)) set.add(c);
     }
-    for (let i = 0; i < stockRecords.length; i++) {
-      const c = (stockRecords[i].category || '').trim();
-      if (!isPlaceholderCat(c)) set.add(c);
-    }
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi')).slice(0, 200);
-  }, [receipts, materials, stockRecords]);
+  }, [isOpen, isAdmin, allowedWarehouseIds, receipts, materials]);
 
   const createBlankOutboundItem = (idxOffset = 0): OutboundItemDetail => ({
     id: `out-item-${Date.now()}-${idxOffset}-${Math.random().toString(36).substring(2, 6)}`,
@@ -2386,6 +2410,26 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     onClose();
   };
 
+  // Tách riêng bản đồ tồn kho theo mã vật tư của kho đang chọn để không quét lại toàn bộ tồn kho mỗi khi chỉnh sửa 1 dòng
+  const warehouseStockQtyByCode = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!isOpen) return map;
+    const records =
+      stockRecords.length > 0
+        ? stockRecords
+        : StorageService.calculateInventoryRecords(
+            isAdmin ? undefined : { allowedWarehouseIds }
+          );
+    for (let i = 0; i < records.length; i++) {
+      const st = records[i];
+      if (selectedWarehouseId && st.warehouseId !== selectedWarehouseId) continue;
+      const codeKey = normKey(st.materialCode);
+      if (!codeKey || codeKey === 'N/A') continue;
+      map.set(codeKey, roundQty((map.get(codeKey) || 0) + (Number(st.currentQuantity) || 0)));
+    }
+    return map;
+  }, [isOpen, stockRecords, selectedWarehouseId, isAdmin, allowedWarehouseIds]);
+
   // Cảnh báo thời gian thực cho các dòng xuất âm (tồn kho không đủ / chưa nhập) hoặc số lượng bằng 0
   const outboundFormWarnings = useMemo(() => {
     const byId = new Map<string, { type: 'zero' | 'negative'; message: string }>();
@@ -2397,24 +2441,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       return { byId, negativeCount, zeroCount, totalCount: 0, samples };
     }
 
-    const records =
-      stockRecords.length > 0
-        ? stockRecords
-        : StorageService.calculateInventoryRecords(
-            isAdmin ? undefined : { allowedWarehouseIds }
-          );
-
-    const remainingByCode = new Map<string, number>();
-    for (let i = 0; i < records.length; i++) {
-      const st = records[i];
-      if (selectedWarehouseId && st.warehouseId !== selectedWarehouseId) continue;
-      const codeKey = normKey(st.materialCode);
-      if (!codeKey || codeKey === 'N/A') continue;
-      remainingByCode.set(
-        codeKey,
-        roundQty((remainingByCode.get(codeKey) || 0) + (Number(st.currentQuantity) || 0))
-      );
-    }
+    const remainingByCode = new Map<string, number>(warehouseStockQtyByCode);
 
     for (let i = 0; i < formItems.length; i++) {
       const it = formItems[i];
@@ -2477,7 +2504,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       totalCount: negativeCount + zeroCount,
       samples
     };
-  }, [isOpen, formItems, stockRecords, selectedWarehouseId, isAdmin, allowedWarehouseIds, stockByNameMap]);
+  }, [isOpen, formItems, warehouseStockQtyByCode, stockByNameMap]);
 
   // Danh sách gợi ý tồn kho cho Quick Combobox (ưu tiên hàng còn tồn lên trước; khi tìm kiếm sẽ kèm cả hàng hết tồn/tồn âm)
   const quickStockSuggestions = useMemo(() => {
