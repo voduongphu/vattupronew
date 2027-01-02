@@ -34,6 +34,8 @@ const ZERO_WIDTH_REGEX = /[\u200B-\u200D\uFEFF]/g;
 const UNICODE_DASH_REGEX = /[\u2010-\u2015\u2212]/g;
 const ASCII_PRINTABLE_REGEX = /^[\x20-\x7E]*$/;
 const SEARCH_CACHE_MAX_ENTRIES = 100000;
+const LONG_SEARCH_CACHE_MAX_LENGTH = 4096;
+const LONG_SEARCH_CACHE_MAX_ENTRIES = 2500;
 
 interface CachedSearchEntry {
   norm: string;
@@ -42,6 +44,7 @@ interface CachedSearchEntry {
 }
 
 const searchFieldCache = new Map<string, CachedSearchEntry>();
+const longSearchFieldCache = new Map<string, CachedSearchEntry>();
 
 export function cleanMaterialText(raw: string | undefined | null): string {
   if (!raw) return '';
@@ -94,8 +97,12 @@ export function foldVietnameseAscii(raw: string | undefined | null): string {
 }
 
 function getOrCreateCachedSearchEntry(rawStr: string): CachedSearchEntry {
-  if (rawStr.length <= 512) {
+  const len = rawStr.length;
+  if (len <= 512) {
     const cached = searchFieldCache.get(rawStr);
+    if (cached) return cached;
+  } else if (len <= LONG_SEARCH_CACHE_MAX_LENGTH) {
+    const cached = longSearchFieldCache.get(rawStr);
     if (cached) return cached;
   }
 
@@ -119,7 +126,7 @@ function getOrCreateCachedSearchEntry(rawStr: string): CachedSearchEntry {
     };
   }
 
-  if (rawStr.length <= 512) {
+  if (len <= 512) {
     if (searchFieldCache.size >= SEARCH_CACHE_MAX_ENTRIES) {
       let evicted = 0;
       for (const k of searchFieldCache.keys()) {
@@ -128,6 +135,15 @@ function getOrCreateCachedSearchEntry(rawStr: string): CachedSearchEntry {
       }
     }
     searchFieldCache.set(rawStr, entry);
+  } else if (len <= LONG_SEARCH_CACHE_MAX_LENGTH) {
+    if (longSearchFieldCache.size >= LONG_SEARCH_CACHE_MAX_ENTRIES) {
+      let evicted = 0;
+      for (const k of longSearchFieldCache.keys()) {
+        longSearchFieldCache.delete(k);
+        if (++evicted >= 500) break;
+      }
+    }
+    longSearchFieldCache.set(rawStr, entry);
   }
   return entry;
 }

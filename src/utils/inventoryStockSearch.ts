@@ -350,7 +350,11 @@ export function matchInventoryStockSearchTier(
   if (blob.norm.includes(terms.raw)) return 1;
   if (blob.code !== blob.norm && blob.code.includes(terms.code)) return 1;
   if (terms.code !== terms.raw && blob.code.includes(terms.code)) return 1;
-  if (terms.folded && blob.folded.includes(terms.folded)) return 1;
+  const hasDistinctFolded =
+    terms.folded !== '' && terms.folded !== terms.raw && terms.folded !== terms.code;
+  if (terms.folded && (blob.folded !== blob.norm || hasDistinctFolded)) {
+    if (blob.folded.includes(terms.folded)) return 1;
+  }
 
   const chunks = record.extraSearchChunks;
   if (chunks) {

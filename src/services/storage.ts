@@ -377,6 +377,23 @@ let cachedBaseVersion = -1;
 let cachedBaseRecords: InventoryStockRecord[] = [];
 let cachedMergedReportVersion = -1;
 let cachedMergedReportRecords: InventoryStockRecord[] = [];
+let cachedDerivedVersion = -1;
+const cachedDateAggByKey = new Map<string, InventoryStockRecord[]>();
+const cachedMergedReportByKey = new Map<string, InventoryStockRecord[]>();
+const cachedFilterOptionsByKey = new Map<
+  string,
+  {
+    availablePLs: string[];
+    availableShipments: string[];
+    availableMakers: string[];
+    availableSuppliers: string[];
+    availableCategories: string[];
+    availableLocations: string[];
+    availableDrawings: string[];
+    totalPLCount: number;
+    totalShipmentCount: number;
+  }
+>();
 let cachedFilterOptions: {
   availablePLs: string[];
   availableShipments: string[];
@@ -398,6 +415,31 @@ let cachedFilterOptions: {
   totalPLCount: 0,
   totalShipmentCount: 0
 };
+
+function syncDerivedInventoryCaches(): void {
+  if (cachedDerivedVersion !== inventoryVersion) {
+    cachedDateAggByKey.clear();
+    cachedMergedReportByKey.clear();
+    cachedFilterOptionsByKey.clear();
+    cachedDerivedVersion = inventoryVersion;
+  }
+}
+
+function buildAllowedWarehouseCacheKey(allowedWarehouseIds?: string[]): string {
+  if (!Array.isArray(allowedWarehouseIds)) return '*';
+  if (allowedWarehouseIds.length === 0) return 'EMPTY';
+  return Array.from(new Set(allowedWarehouseIds)).sort().join(',');
+}
+
+function setBoundedCacheEntry<T>(map: Map<string, T>, key: string, value: T, maxSize: number): void {
+  if (map.size >= maxSize) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) {
+      map.delete(oldestKey);
+    }
+  }
+  map.set(key, value);
+}
 
 function openIDB(): Promise<IDBDatabase | null> {
   if (idbPromise) return idbPromise;
@@ -3901,8 +3943,14 @@ export const StorageService = {
 
   getInventoryFilterOptions(allowedWarehouseIds?: string[]) {
     const baseRecords = this.ensureBaseInventoryCache();
+    syncDerivedInventoryCaches();
     if (!Array.isArray(allowedWarehouseIds)) {
       return cachedFilterOptions;
+    }
+    const cacheKey = buildAllowedWarehouseCacheKey(allowedWarehouseIds);
+    const cached = cachedFilterOptionsByKey.get(cacheKey);
+    if (cached) {
+      return cached;
     }
     const allowedSet = new Set(allowedWarehouseIds);
     const plSet = new Set<string>();
@@ -3939,7 +3987,7 @@ export const StorageService = {
       return out;
     };
 
-    return {
+    const result = {
       availablePLs: takeFirst(plSet, 150),
       availableShipments: takeFirst(shpSet, 150),
       availableMakers: takeFirst(makerSet, 150),
@@ -3950,6 +3998,8 @@ export const StorageService = {
       totalPLCount: plSet.size,
       totalShipmentCount: shpSet.size
     };
+    setBoundedCacheEntry(cachedFilterOptionsByKey, cacheKey, result, 12);
+    return result;
   },
 
   // TÍNH TOÁN TỒN KHO THEO TỪNG KHO BÃI (Dùng cho Chọn tồn kho Xuất kho & Tổng quan)
@@ -3960,14 +4010,22 @@ export const StorageService = {
     let baseRecords: InventoryStockRecord[];
 
     if (filter?.startDate || filter?.endDate) {
-      const inbounds = this.getInboundReceipts();
-      const outbounds = this.getOutboundReceipts();
-      const warehouses = this.getWarehouses();
-      const whMap = new Map<string, string>();
-      for (let i = 0; i < warehouses.length; i++) {
-        whMap.set(warehouses[i].id, warehouses[i].name);
+      syncDerivedInventoryCaches();
+      const dateKey = `${filter.startDate || ''}|${filter.endDate || ''}`;
+      const cached = cachedDateAggByKey.get(dateKey);
+      if (cached) {
+        baseRecords = cached;
+      } else {
+        const inbounds = this.getInboundReceipts();
+        const outbounds = this.getOutboundReceipts();
+        const warehouses = this.getWarehouses();
+        const whMap = new Map<string, string>();
+        for (let i = 0; i < warehouses.length; i++) {
+          whMap.set(warehouses[i].id, warehouses[i].name);
+        }
+        baseRecords = buildAggregatedRecords(inbounds, outbounds, whMap, filter.startDate, filter.endDate);
+        setBoundedCacheEntry(cachedDateAggByKey, dateKey, baseRecords, 6);
       }
-      baseRecords = buildAggregatedRecords(inbounds, outbounds, whMap, filter.startDate, filter.endDate);
     } else {
       baseRecords = this.ensureBaseInventoryCache();
     }
@@ -3997,38 +4055,54 @@ export const StorageService = {
       }
       mergedRecords = cachedMergedReportRecords;
     } else {
-      let scopedRecords: InventoryStockRecord[];
-      if (hasDateFilter) {
-        const inbounds = this.getInboundReceipts();
-        const outbounds = this.getOutboundReceipts();
-        const warehouses = this.getWarehouses();
-        const whMap = new Map<string, string>();
-        for (let i = 0; i < warehouses.length; i++) {
-          whMap.set(warehouses[i].id, warehouses[i].name);
-        }
-        scopedRecords = buildAggregatedRecords(
-          inbounds,
-          outbounds,
-          whMap,
-          filter?.startDate,
-          filter?.endDate
-        );
+      syncDerivedInventoryCaches();
+      const allowedKey = buildAllowedWarehouseCacheKey(filter?.allowedWarehouseIds);
+      const reportKey = `${filter?.startDate || ''}|${filter?.endDate || ''}|${whId}|${allowedKey}`;
+      const cachedMerged = cachedMergedReportByKey.get(reportKey);
+      if (cachedMerged) {
+        mergedRecords = cachedMerged;
       } else {
-        scopedRecords = this.ensureBaseInventoryCache();
-      }
-
-      if (whId || allowedSet) {
-        const whFiltered: InventoryStockRecord[] = [];
-        for (let i = 0; i < scopedRecords.length; i++) {
-          const rec = scopedRecords[i];
-          if (allowedSet && !allowedSet.has(rec.warehouseId)) continue;
-          if (whId && rec.warehouseId !== whId) continue;
-          whFiltered.push(rec);
+        let scopedRecords: InventoryStockRecord[];
+        if (hasDateFilter) {
+          const dateKey = `${filter?.startDate || ''}|${filter?.endDate || ''}`;
+          const cachedDateAgg = cachedDateAggByKey.get(dateKey);
+          if (cachedDateAgg) {
+            scopedRecords = cachedDateAgg;
+          } else {
+            const inbounds = this.getInboundReceipts();
+            const outbounds = this.getOutboundReceipts();
+            const warehouses = this.getWarehouses();
+            const whMap = new Map<string, string>();
+            for (let i = 0; i < warehouses.length; i++) {
+              whMap.set(warehouses[i].id, warehouses[i].name);
+            }
+            scopedRecords = buildAggregatedRecords(
+              inbounds,
+              outbounds,
+              whMap,
+              filter?.startDate,
+              filter?.endDate
+            );
+            setBoundedCacheEntry(cachedDateAggByKey, dateKey, scopedRecords, 6);
+          }
+        } else {
+          scopedRecords = this.ensureBaseInventoryCache();
         }
-        scopedRecords = whFiltered;
-      }
 
-      mergedRecords = mergeRecordsForInventoryReport(scopedRecords);
+        if (whId || allowedSet) {
+          const whFiltered: InventoryStockRecord[] = [];
+          for (let i = 0; i < scopedRecords.length; i++) {
+            const rec = scopedRecords[i];
+            if (allowedSet && !allowedSet.has(rec.warehouseId)) continue;
+            if (whId && rec.warehouseId !== whId) continue;
+            whFiltered.push(rec);
+          }
+          scopedRecords = whFiltered;
+        }
+
+        mergedRecords = mergeRecordsForInventoryReport(scopedRecords);
+        setBoundedCacheEntry(cachedMergedReportByKey, reportKey, mergedRecords, 16);
+      }
     }
 
     return applyStockAttributeFilters(mergedRecords, filter, true);

@@ -146,7 +146,36 @@ export const InventoryReport: React.FC = () => {
     availableLocations
   } = useMemo(
     () => StorageService.getInventoryFilterOptions(allowedWarehouseIds),
-    [records, allowedWarehouseIds]
+    [syncTick, allowedWarehouseIds]
+  );
+
+  const plOptions = useMemo(
+    () => availablePLs.map((p) => <option key={p} value={p} />),
+    [availablePLs]
+  );
+  const shipmentOptions = useMemo(
+    () => availableShipments.map((s) => <option key={s} value={s} />),
+    [availableShipments]
+  );
+  const categoryOptions = useMemo(
+    () => availableCategories.map((c) => <option key={c} value={c} />),
+    [availableCategories]
+  );
+  const drawingOptions = useMemo(
+    () => availableDrawings.map((d) => <option key={d} value={d} />),
+    [availableDrawings]
+  );
+  const makerOptions = useMemo(
+    () => availableMakers.map((m) => <option key={m} value={m} />),
+    [availableMakers]
+  );
+  const supplierOptions = useMemo(
+    () => availableSuppliers.map((s) => <option key={s} value={s} />),
+    [availableSuppliers]
+  );
+  const locationOptions = useMemo(
+    () => availableLocations.map((l) => <option key={l} value={l} />),
+    [availableLocations]
   );
 
   useEffect(() => {
@@ -365,6 +394,8 @@ export const InventoryReport: React.FC = () => {
             data-quick-search="primary"
             value={searchQuery}
             onValueChange={setSearchQuery}
+            delayMs={180}
+            flushOnEnter
             placeholder="Tìm kiếm tổng hợp mọi thông tin nhập kho (mã/tên VT, bản vẽ, số phiếu nhập, hợp đồng, Package No., vị trí, hạng mục, PL, shipment, NSX, NCC, mã lô, ghi chú...)"
             className="w-full pl-9 pr-16 py-2.5 sm:py-2 bg-slate-50 border border-slate-200 rounded-xl text-base sm:text-xs focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none min-h-[42px] sm:min-h-0"
           />
@@ -400,12 +431,14 @@ export const InventoryReport: React.FC = () => {
               type="text"
               value={packingListNo}
               onValueChange={setPackingListNo}
+              delayMs={180}
+              flushOnEnter
               placeholder="VD: PL-2026..."
               list="pl-list"
               className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-mono outline-none"
             />
             <datalist id="pl-list">
-              {availablePLs.map(p => <option key={p} value={p} />)}
+              {plOptions}
             </datalist>
           </div>
 
@@ -416,12 +449,14 @@ export const InventoryReport: React.FC = () => {
               type="text"
               value={shipment}
               onValueChange={setShipment}
+              delayMs={180}
+              flushOnEnter
               placeholder="VD: SHP-PACIFIC..."
               list="shipment-list"
               className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-mono outline-none"
             />
             <datalist id="shipment-list">
-              {availableShipments.map(s => <option key={s} value={s} />)}
+              {shipmentOptions}
             </datalist>
           </div>
 
@@ -432,12 +467,14 @@ export const InventoryReport: React.FC = () => {
               type="text"
               value={category}
               onValueChange={setCategory}
+              delayMs={180}
+              flushOnEnter
               placeholder="Đường ống, Kết cấu..."
               list="cat-list"
               className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg outline-none"
             />
             <datalist id="cat-list">
-              {availableCategories.map(c => <option key={c} value={c} />)}
+              {categoryOptions}
             </datalist>
           </div>
 
@@ -448,12 +485,14 @@ export const InventoryReport: React.FC = () => {
               type="text"
               value={drawingNo}
               onValueChange={setDrawingNo}
+              delayMs={180}
+              flushOnEnter
               placeholder="DWG-PID..."
               list="dwg-list"
               className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-mono outline-none"
             />
             <datalist id="dwg-list">
-              {availableDrawings.map(d => <option key={d} value={d} />)}
+              {drawingOptions}
             </datalist>
           </div>
 
@@ -464,6 +503,8 @@ export const InventoryReport: React.FC = () => {
               type="text"
               value={packageNo}
               onValueChange={setPackageNo}
+              delayMs={180}
+              flushOnEnter
               placeholder="PKG-01..."
               className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-mono outline-none"
             />
@@ -476,12 +517,14 @@ export const InventoryReport: React.FC = () => {
               type="text"
               value={manufacturer}
               onValueChange={setManufacturer}
+              delayMs={180}
+              flushOnEnter
               placeholder="Siemens, Kitz..."
               list="maker-list"
               className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg outline-none"
             />
             <datalist id="maker-list">
-              {availableMakers.map(m => <option key={m} value={m} />)}
+              {makerOptions}
             </datalist>
           </div>
 
@@ -492,12 +535,14 @@ export const InventoryReport: React.FC = () => {
               type="text"
               value={supplier}
               onValueChange={setSupplier}
+              delayMs={180}
+              flushOnEnter
               placeholder="Hòa Phát, Petro..."
               list="sup-list"
               className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg outline-none"
             />
             <datalist id="sup-list">
-              {availableSuppliers.map(s => <option key={s} value={s} />)}
+              {supplierOptions}
             </datalist>
           </div>
 
@@ -508,12 +553,14 @@ export const InventoryReport: React.FC = () => {
               type="text"
               value={storageLocation}
               onValueChange={setStorageLocation}
+              delayMs={180}
+              flushOnEnter
               placeholder="Bãi A, Kệ B2..."
               list="loc-list"
               className="w-full px-2.5 py-1.5 bg-emerald-50/40 border border-emerald-200 rounded-lg outline-none focus:border-emerald-500"
             />
             <datalist id="loc-list">
-              {availableLocations.map(l => <option key={l} value={l} />)}
+              {locationOptions}
             </datalist>
           </div>
 
